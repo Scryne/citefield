@@ -7,20 +7,27 @@ field goes to review if any trigger fires, and the reviewer sees which ones did.
 2. The model's own confidence is below the threshold.
 3. An arithmetic rule the field takes part in does not hold, or its check digit fails.
 4. The citation is missing, does not contain the value, or covers only part of it.
-5. The same printed value is cited for two different fields (S2b: role confusion, e.g. card payment as cash).
+5. The same printed value is cited for two different fields (S2b: role confusion, e.g. card payment as cash), or for
+   two line items.
+6. A line item field has no item number, or its item has two values for a field the arithmetic uses once.
+
+A value only the second read found is not in read 1's fields; `omitted` turns it into a value to review.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
+from itertools import product
+from math import isqrt
 from typing import Literal
 
+from citefield.amounts import CHECKS, amount, counts
 from citefield.extract import Extracted, Extraction
 from citefield.schema import Rule, Schema
-from citefield.text import normalize, quantity
-from citefield.verify.amounts import CHECKS, amount
+from citefield.text import digit_groups, exact_key, normalize
 
 MIN_CONFIDENCE = 0.9
 
@@ -32,17 +39,18 @@ CITATION_REASON = {
 
 TRIGGERS = (  # reason text -> trigger, most specific first
     ("is also cited as", "collision"),
-    ("second read", "second_read"),
-    ("confidence", "confidence"),
     ("does not hold", "rule"),
     ("check digit", "rule"),
+    ("line item", "line_item"),
+    ("second read", "second_read"),
+    ("confidence", "confidence"),
     ("cited", "citation"),
 )
 
 
 def trigger(reason: str) -> str:
     """The check that produced a review reason; the eval report and the overview count by it."""
-    return next(t for key, t in TRIGGERS if key in reason)
+    return next((t for key, t in TRIGGERS if key in reason), "rule")
 
 
 @dataclass
@@ -75,13 +83,17 @@ class Verdict:
 
 
 def same_value(kind: str, a: str, b: str) -> bool:
-    """Two reads of the same printed value. Amounts compare as numbers ("12.00" == "12"), counts as quantities."""
+    """Two reads of the same printed value. Amounts compare as numbers ("12.00" == "12"), counts by what they can mean
+    ("1,000" may be a thousand pieces or one kilogram, but is not "1"), dates by their numbers in order."""
     if kind == "amount":
         x, y = amount(a), amount(b)
         return x is not None and x == y
     if kind == "count":
-        q = quantity(a)
-        return q is not None and q == quantity(b)
+        return bool(counts(a)) and counts(a) == counts(b)
+    if kind == "date":
+        return normalize(a) == normalize(b) and digit_groups(a) == digit_groups(b)
+    if kind == "text":
+        return exact_key(a) == exact_key(b)
     return normalize(a) == normalize(b)
 
 
@@ -105,8 +117,12 @@ def _pair_second(
     return found, [s for j, s in enumerate(second) if j not in used]
 
 
-def _tolerance(x: Decimal) -> Decimal:
-    return max(Decimal("0.01"), abs(x) * Decimal("0.0005"))
+def _tolerance(values: list[Decimal]) -> Decimal:
+    """Printed amounts are rounded, so a sum may be off by the last printed digit (a cent, or 1 where no decimals are
+    printed), a little more over many lines. It does not grow with the total: 100,049.00 is not 100,000.00."""
+    places = min((int(v.as_tuple().exponent) for v in values), default=0)
+    unit = Decimal(1).scaleb(min(0, places))
+    return unit * max(1, isqrt(len(values)))
 
 
 def _rule_text(r: Rule) -> str:
@@ -117,56 +133,90 @@ def _rule_text(r: Rule) -> str:
     return " × ".join(r.factors) + f" = {r.equals} (per item)"
 
 
-def _check_rules(fields: list[Extracted], schema: Schema, decisions: list[Decision]) -> list[RuleResult]:
-    values: dict[str, list[tuple[int, Decimal]]] = defaultdict(list)
-    for i, f in enumerate(fields):
-        if schema.kind_of(f.field) in ("amount", "count"):
-            v = quantity(f.value) if schema.kind_of(f.field) == "count" else amount(f.value)
-            if v is not None:
-                values[f.field].append((i, Decimal(str(v)) if not isinstance(v, Decimal) else v))
-    out = []
+def _show(x: Decimal) -> str:
+    # grouped like the UI reads them: "735,000 ≠ 105,000", not "735000 != 105000" (2026-11-25, real receipt)
+    return f"{x.normalize():,f}"
 
-    def judge(text: str, lhs: Decimal, rhs: Decimal, involved: list[int]) -> None:
-        if abs(lhs - rhs) <= _tolerance(rhs):
-            out.append(RuleResult(text, "holds"))
-            return
-        # grouped like the UI reads them: "735,000 ≠ 105,000", not "735000 != 105000" (2026-11-25, real receipt)
-        detail = f"{lhs.normalize():,f} ≠ {rhs.normalize():,f}"
+
+Numbers = dict[str, list[tuple[int, Decimal]]]
+
+
+def _numbers(fields: list[Extracted], schema: Schema) -> Numbers:
+    out: Numbers = defaultdict(list)
+    for i, f in enumerate(fields):
+        kind = schema.kind_of(f.field)
+        if kind == "amount":
+            v = amount(f.value)
+        elif kind == "count":
+            v = min(counts(f.value), default=None)
+        else:
+            continue
+        if v is not None:
+            out[f.field].append((i, v))
+    return out
+
+
+def check_rules(fields: list[Extracted], schema: Schema, decisions: list[Decision] | None = None) -> list[RuleResult]:
+    """The schema's arithmetic on these values. With `decisions`, a failing rule sends its values to review."""
+    values = _numbers(fields, schema)
+    out: list[RuleResult] = []
+
+    def fail(text: str, lhs: Decimal, rhs: Decimal, involved: list[int]) -> None:
+        detail = f"{_show(lhs)} ≠ {_show(rhs)}"
         out.append(RuleResult(text, "fails", detail))
-        for i in involved:
-            decisions[i].flag(f"{text} does not hold ({detail})")
+        for i in involved if decisions else ():
+            decisions[i].flag(f"{text} does not hold ({detail})")  # type: ignore[index]
+
+    def skip(text: str, *names: str | None) -> None:
+        out.append(RuleResult(text, "skipped", "not read: " + ", ".join(n for n in names if n and not values.get(n))))
+
+    def judge(
+        text: str, parts: list[Decimal], lhs: Decimal, targets: list[tuple[int, Decimal]], used: list[int]
+    ) -> None:
+        """Every value read for the result must match: a second, different "total" is not covered by the first."""
+        wrong = [(i, t) for i, t in targets if abs(lhs - t) > _tolerance([*parts, t])]
+        if not wrong:
+            out.append(RuleResult(text, "holds"))
+        elif len(wrong) == len(targets):
+            fail(text, lhs, wrong[0][1], used + [i for i, _ in targets])
+        else:
+            for i, t in wrong:
+                fail(text, lhs, t, [i])
 
     for r in schema.rules:
         text = _rule_text(r)
         if r.type == "sum":
-            items = values.get(r.of or "", [])
-            target = values.get(r.equals)
-            fallback = not target
-            target = target or values.get(r.fallback or "")
-            if not items or not target:
-                out.append(RuleResult(text, "skipped"))
+            items, targets, fallback = values.get(r.of or "", []), values.get(r.equals), values.get(r.fallback or "")
+            if not items or not (targets or fallback):
+                skip(text, r.of, r.equals, r.fallback)
                 continue
-            lhs = sum((v for _, v in items), Decimal(0))
-            alt = values.get(r.fallback or "") if not fallback else None
-            if alt and abs(lhs - alt[0][1]) <= _tolerance(alt[0][1]):
+            parts = [v for _, v in items]
+            lhs = sum(parts, Decimal(0))
+            if fallback and any(abs(lhs - t) <= _tolerance([*parts, t]) for _, t in fallback):
                 # tax-inclusive line prices add up to the total, not to the pre-tax subtotal (CORD, Indonesia)
                 out.append(RuleResult(text, "holds", "matches the fallback"))
-                continue
-            if fallback and abs(lhs - target[0][1]) > _tolerance(target[0][1]):
+            elif not targets:
                 # without a subtotal, tax or service may sit between items and total: a match is evidence, a
                 # mismatch is not (the false alarm this branch prevents was caught by a test, 2026-10-24)
                 out.append(RuleResult(text, "skipped", "inconclusive against the fallback"))
-                continue
-            judge(text, lhs, target[0][1], [i for i, _ in items] + [target[0][0]])
+            else:
+                judge(text, parts, lhs, targets, [i for i, _ in items])
         elif r.type == "add":
-            first, target = values.get(r.terms[0]), values.get(r.equals)
-            if not first or not target:
-                out.append(RuleResult(text, "skipped"))
+            targets = values.get(r.equals)
+            if not values.get(r.terms[0]) or not targets:
+                skip(text, r.terms[0], r.equals)
                 continue
             plus = [x for t in r.terms for x in values.get(t, [])]
             less = [x for m in r.minus for x in values.get(m, [])]
-            lhs = sum((v for _, v in plus), Decimal(0)) - sum((v for _, v in less), Decimal(0))
-            judge(text, lhs, target[0][1], [i for i, _ in plus + less] + [target[0][0]])
+            parts = [v for _, v in plus + less]
+            total = sum((v for _, v in plus), Decimal(0))
+            # a discount is printed as "5.00" or as "-5.00"; both take 5.00 off
+            readings = [
+                total - sum((v for _, v in less), Decimal(0)),
+                total - sum((abs(v) for _, v in less), Decimal(0)),
+            ]
+            lhs = min(readings, key=lambda x: abs(x - targets[0][1]))
+            judge(text, parts, lhs, targets, [i for i, _ in plus + less])
         else:
             by_item: dict[int, dict[str, tuple[int, Decimal]]] = defaultdict(dict)
             for name in (*r.factors, r.equals):
@@ -175,15 +225,32 @@ def _check_rules(fields: list[Extracted], schema: Schema, decisions: list[Decisi
                     if item is not None:
                         by_item[item].setdefault(name, (i, v))
             checked = False
-            for parts in by_item.values():
-                if all(n in parts for n in (*r.factors, r.equals)):
-                    prod = Decimal(1)
-                    for n in r.factors:
-                        prod *= parts[n][1]
-                    judge(text, prod, parts[r.equals][1], [parts[n][0] for n in (*r.factors, r.equals)])
-                    checked = True
+            for found in by_item.values():
+                if not all(n in found for n in (*r.factors, r.equals)):
+                    continue
+                checked = True
+                target = found[r.equals]
+                options = [_meanings(fields[found[n][0]].value, schema.kind_of(n)) for n in r.factors]
+                results = [_multiply(c) for c in product(*options)]
+                printed = [found[n][1] for n in r.factors if schema.kind_of(n) == "amount"]
+                if any(abs(x - target[1]) <= _tolerance([*printed, target[1]]) for x in results):
+                    out.append(RuleResult(text, "holds"))
+                else:
+                    lhs = _multiply(found[n][1] for n in r.factors)
+                    fail(text, lhs, target[1], [found[n][0] for n in (*r.factors, r.equals)])
             if not checked:
-                out.append(RuleResult(text, "skipped"))
+                skip(text, *r.factors, r.equals)
+    return out
+
+
+def _meanings(value: str, kind: str) -> list[Decimal]:
+    return sorted(counts(value)) if kind == "count" else [amount(value) or Decimal(0)]
+
+
+def _multiply(xs: Iterable[Decimal]) -> Decimal:
+    out = Decimal(1)
+    for x in xs:
+        out *= x
     return out
 
 
@@ -214,13 +281,57 @@ def verify(ex: Extraction, schema: Schema, *, min_confidence: float = MIN_CONFID
     cited_by: dict[tuple[int, str], set[int]] = defaultdict(set)
     for i, f in enumerate(fields):
         for w in f.evidence:
-            cited_by[w, normalize(f.value)].add(i)
+            cited_by[w, normalize(f.value) or f.value].add(i)
     for owners in cited_by.values():
+        if len(owners) < 2:
+            continue
         names = {fields[i].field for i in owners}
-        if len(names) > 1:
-            for i in owners:
+        for i in owners:
+            if len(names) > 1:
                 others = ", ".join(sorted(names - {fields[i].field}))
-                decisions[i].flag(f"the same printed value is also cited as {others}")
+            else:  # one printed value given to two line items, or listed twice
+                items = sorted({str(fields[j].item) for j in owners if j != i and fields[j].item is not None})
+                others = fields[i].field + (f" of item {', '.join(items)}" if items else " a second time")
+            decisions[i].flag(f"the same printed value is also cited as {others}")
 
-    rules = _check_rules(fields, schema, decisions)
+    _check_items(fields, schema, decisions)
+    rules = check_rules(fields, schema, decisions)
     return Verdict(decisions, rules, missed)
+
+
+def _check_items(fields: list[Extracted], schema: Schema, decisions: list[Decision]) -> None:
+    """The per-item arithmetic needs one value per field and item; anything else would drop out of it unnoticed."""
+    once = {n for r in schema.rules if r.type == "product" for n in (*r.factors, r.equals)}
+    seen: dict[tuple[str, int], list[int]] = defaultdict(list)
+    for i, f in enumerate(fields):
+        spec = schema.field(f.field)
+        if spec is None or not spec.group:
+            continue
+        if f.item is None:
+            decisions[i].flag("no line item number was given for this value")
+        elif f.field in once:
+            seen[f.field, f.item].append(i)
+    for (_, item), same in seen.items():
+        for i in same if len(same) > 1 else ():
+            decisions[i].flag(f"line item {item} has {len(same)} values for this field")
+
+
+def omitted(verdict: Verdict, fields: list[Extracted]) -> list[tuple[Extracted, Decision]]:
+    """Values only the second read found, as values to review: read 1 may have skipped them, and a document that
+    misses its total must not look finished. A value that merely disagrees with one of read 1 (same field, already in
+    review) is that value's second opinion, not a missing one."""
+    disputed = [
+        f for f, d in zip(fields, verdict.decisions, strict=True) if any("does not agree" in x for x in d.reasons)
+    ]
+    out = []
+    for m in sorted(verdict.possibly_missed, key=lambda m: not any(d.item == m.item for d in disputed)):
+        rival = next((d for d in disputed if d.field == m.field and d.item == m.item), None) or next(
+            (d for d in disputed if d.field == m.field), None
+        )
+        if rival is not None:
+            disputed = [d for d in disputed if d is not rival]
+            continue
+        decision = Decision()
+        decision.flag("only the second read (image only) found this value")
+        out.append((m, decision))
+    return out

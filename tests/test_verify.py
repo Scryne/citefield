@@ -1,6 +1,6 @@
 from citefield.extract import Extracted, Extraction
 from citefield.schema import load, parse
-from citefield.verify import same_value, verify
+from citefield.verify import omitted, same_value, trigger, verify
 
 RECEIPT = load("receipt")
 
@@ -180,3 +180,67 @@ def test_a_failing_rule_reads_with_grouped_numbers():
     failed = [r for r in v.rules if r.outcome == "fails"]
     assert [r.detail for r in failed] == ["735,000 ≠ 105,000"] and "×" in failed[0].rule
     assert any("does not hold (735,000 ≠ 105,000)" in x for x in v.decisions[1].reasons)
+
+
+def test_values_the_second_read_reads_differently():
+    assert not same_value("count", "1,000", "1") and same_value("count", "1,000", "1.000")
+    assert not same_value("amount", "-3.00", "3.00") and not same_value("amount", "TOTAL", "TOTAL")
+    assert not same_value("text", "ŞOK", "ÇOK") and not same_value("text", "Москва", "Казань")
+    assert not same_value("text", "1.5 L", "15 L") and same_value("text", "1,5 L", "1.5 l")
+    assert not same_value("date", "11/1/2024", "1/11/2024") and same_value("date", "01/11/2024", "1/11/2024") is False
+
+
+def _verify(fields, second=None, schema=RECEIPT):
+    return verify(Extraction(fields, second_of(fields) if second is None else second), schema)
+
+
+def test_a_misread_does_not_pass_because_the_total_is_large():
+    v = _verify([E("subtotal", "100,000.00"), E("total", "100,049.00")])
+    assert [d.status for d in v.decisions] == ["review", "review"]
+    # rounding of the last printed digit is still fine
+    v = _verify([E("subtotal", "7.50"), E("tax", "0.60"), E("total", "8.11")])
+    assert {d.status for d in v.decisions} == {"auto"}
+
+
+def test_a_second_different_total_is_not_covered_by_the_first():
+    v = _verify([E("subtotal", "7.50"), E("total", "7.50"), E("total", "9.99")])
+    assert [d.status for d in v.decisions] == ["auto", "auto", "review"]
+
+
+def test_skipped_arithmetic_says_what_was_not_read():
+    v = _verify([E("total", "TBD")], [])
+    assert v.decisions[0].status == "review"  # unreadable, not "passed"
+    assert all(r.outcome == "skipped" and r.detail for r in v.rules)
+    assert any("not read: subtotal" in r.detail for r in v.rules)
+
+
+def test_a_discount_counts_the_same_with_and_without_its_minus():
+    for printed in ("1.00", "-1.00", "(1.00)"):
+        fields = [E("subtotal", "7.50"), E("discount", printed), E("total", "6.50")]
+        assert {d.status for d in _verify(fields).decisions} == {"auto"}, printed
+
+
+def test_one_printed_value_given_to_two_line_items_goes_to_review():
+    fields = [E("item.total", "4.50", 1, evidence=(7,)), E("item.total", "4.50", 2, evidence=(7,))]
+    v = _verify(fields)
+    assert [d.status for d in v.decisions] == ["review", "review"]
+    assert "of item 2" in v.decisions[0].reasons[0] and trigger(v.decisions[0].reasons[0]) == "collision"
+
+
+def test_a_line_item_value_without_a_number_goes_to_review():
+    v = _verify([E("item.total", "4.50")])
+    assert v.decisions[0].status == "review" and trigger(v.decisions[0].reasons[0]) == "line_item"
+
+
+def test_a_value_only_the_second_read_found_has_to_be_reviewed():
+    fields = [E("merchant", "X")]
+    v = _verify(fields, [Extracted("merchant", "X"), Extracted("total", "7.50")])
+    ((missed, decision),) = omitted(v, fields)
+    assert missed.value == "7.50" and decision.status == "review"
+    # a disagreement is the second opinion on a value already in review, not a missing value
+    fields = [E("total", "7.50")]
+    assert omitted(_verify(fields, [Extracted("total", "7.80")]), fields) == []
+
+
+def test_every_reason_has_a_trigger():
+    assert trigger("something nobody listed") == "rule"

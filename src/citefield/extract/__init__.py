@@ -14,16 +14,19 @@ above the item name as often as below, and photographed receipts are skewed enou
 from __future__ import annotations
 
 import json
+import math
+import re
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from citefield.amounts import MINUS, amount, counts, one_number
 from citefield.geometry import Box, union
 from citefield.ingest import Document, Word
 from citefield.providers import Provider, ReadResult
 from citefield.schema import Schema
-from citefield.text import normalize
+from citefield.text import digit_groups, normalize
 
 Citation = Literal["exact", "partial", "outside", "missing"]
 
@@ -123,19 +126,23 @@ def output_schema(schema: Schema, cited: bool) -> dict[str, Any]:
 
 
 def read_fields(text: str) -> list[dict[str, Any]] | None:
-    """The first JSON object with a "fields" list; survives prose or a second block after it (S1, fatura-04).
-    None when the answer holds no such object at all (cut short, prose only), which is not the same as an empty list."""
+    """The first JSON object with a "fields" list that has entries; survives prose or a second block around it (S1,
+    fatura-04). None when the answer holds no such object at all (cut short, prose only), which is not the same as an
+    empty list."""
     dec = json.JSONDecoder()
+    empty: list[dict[str, Any]] | None = None
     i = text.find("{")
     while i != -1:
         try:
             obj, _ = dec.raw_decode(text, i)
             if isinstance(obj, dict) and isinstance(obj.get("fields"), list):
-                return [f for f in obj["fields"] if isinstance(f, dict)]
-        except json.JSONDecodeError:
+                if found := [f for f in obj["fields"] if isinstance(f, dict)]:
+                    return found
+                empty = []
+        except (json.JSONDecodeError, RecursionError):
             pass
         i = text.find("{", i + 1)
-    return None
+    return empty
 
 
 def parse_fields(text: str) -> list[dict[str, Any]]:
@@ -147,50 +154,129 @@ class UnreadableAnswer(RuntimeError):
     (2026-11-25: a receipt with 11 lines came back "ready" with 0 values because Ollama cut the JSON short)."""
 
 
+MAX_ITEM = 100_000  # an item number beyond this is not one, and would not fit the database column
+
+
 def _int(v: Any) -> int | None:
     if isinstance(v, bool):
         return None
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
     if isinstance(v, int):
         return v
-    if isinstance(v, str) and v.strip().isdigit():
-        return int(v)
+    if isinstance(v, str) and re.fullmatch(r"\s*\[?\d{1,9}\]?\s*", v):
+        return int(v.strip(" []"))
     return None
 
 
-def _float(v: Any) -> float | None:
+def _item(v: Any) -> int | None:
+    n = _int(v)
+    return n if n is not None and 0 <= n <= MAX_ITEM else None
+
+
+def _ids(v: Any) -> list[int]:
+    """Word ids as models send them: a list, one bare id, or a string such as "12, 13"."""
+    if isinstance(v, str):
+        v = re.split(r"[\s,;]+", v.strip())
+    elif not isinstance(v, list):
+        v = [v]
+    return list(dict.fromkeys(i for i in (_int(x) for x in v) if i is not None))
+
+
+def _confidence(v: Any) -> float | None:
+    """0..1. Some models answer in percent; anything that is not a usable number counts as not given."""
     try:
-        return float(v) if v is not None and not isinstance(v, bool) else None
-    except (TypeError, ValueError):
+        x = float(v) if v is not None and not isinstance(v, bool) else None
+    except (TypeError, ValueError, OverflowError):
         return None
+    if x is None or not math.isfinite(x) or x < 0 or x > 100:
+        return None
+    return x / 100 if x > 1 else x
+
+
+def _value(v: Any) -> str:
+    """The value as text that can be stored: JSON null is no value, not the word "None", and lone surrogates or
+    control characters from a garbled answer must not break the database or an export."""
+    if v is None or isinstance(v, (list, dict, bool)):
+        return ""
+    text = str(v).encode("utf-8", "replace").decode("utf-8")
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", " ", text).strip()
 
 
 def type_gate(kind: str, value: str) -> bool:
     """An amount or a count without a digit is a caption read as a value (S3: "TOTAL" as total)."""
-    return kind not in ("amount", "count") or any(ch.isdigit() for ch in value)
+    return kind not in ("amount", "count") or any(ch.isdecimal() for ch in value)
 
 
-def cite_check(value: str, cited: list[int], words: dict[int, Word]) -> tuple[list[int], Citation]:
+def cite_check(value: str, cited: list[int], words: dict[int, Word], kind: str = "text") -> tuple[list[int], Citation]:
     """Citation check (S1): only cited words that occur inside the value go into the box, so a caption cited along
     with its value ("TOTAL 45,500") does not widen the box. When no cited word occurs in the value (OCR misread), the
-    cited words are kept as the box, as measured in S1, but the citation is marked "outside" for review."""
+    cited words are kept as the box, as measured in S1, but the citation is marked "outside" for review.
+
+    Having the same letters and digits is not enough for "exact": the words must also say the same number or date, so
+    "4,550" is no evidence for 45.50, "-3.00" none for 3.00 and "11/1/2024" none for 1/11/2024."""
+    cited = list(dict.fromkeys(cited))
     if not cited:
         return [], "missing"
     target = normalize(value)
+    if not target:  # a symbol such as "$"
+        holding = [i for i in cited if value.strip() and value.strip() in words[i].text]
+        return (holding, "exact") if holding else (cited, "outside")
     inside = [i for i in cited if normalize(words[i].text) and normalize(words[i].text) in target]
     if not inside:
         merged = [i for i in cited if _caption_merged(words[i].text, value)]
         return (merged, "exact") if merged else (cited, "outside")
     joined = "".join(normalize(words[i].text) for i in sorted(inside))
-    return inside, "exact" if joined == target else "partial"
+    if joined != target or len({words[i].page for i in inside}) > 1:
+        return inside, "partial"
+    return inside, "exact" if _says(kind, value, cited, inside, words) else "outside"
+
+
+def _is_sign(text: str) -> bool:
+    return bool(text) and all(ch in MINUS + "()" for ch in text)
+
+
+def _says(kind: str, value: str, cited: list[int], inside: list[int], words: dict[int, Word]) -> bool:
+    """Whether the words, read as printed, mean the value. Only called when their letters and digits already match."""
+    used = sorted(set(inside) | {i for i in cited if _is_sign(words[i].text)})
+    first = words.get(used[0] - 1)
+    if value.lstrip()[:1] in MINUS and first and _is_sign(first.text) and first.line == words[used[0]].line:
+        used = [first.id, *used]  # the minus is a word of its own and was not cited
+    printed = " ".join(words[i].text for i in used)
+    if kind in ("amount", "count"):
+        numbers = [i for i in inside if any(ch.isdecimal() for ch in words[i].text)]
+        if max(numbers) - min(numbers) != len(numbers) - 1 or len({words[i].line for i in numbers}) > 1:
+            return False  # digits gathered from different places
+        if len(numbers) > 1 and not one_number(printed):
+            return False
+        return amount(printed) == amount(value) if kind == "amount" else counts(printed) == counts(value)
+    if kind == "date":
+        return digit_groups(printed) == digit_groups(value)
+    return kind == "id" or _decimals(printed) == _decimals(value)
+
+
+def _decimals(text: str) -> list[str]:
+    """The numbers printed with a separator, whichever one it is: "1.5 L" is not "15 L"."""
+    return [n.replace(",", ".") for n in re.findall(r"\d+(?:[.,]\d+)+", text)]
 
 
 def _caption_merged(word: str, value: str) -> bool:
     """OCR often reads a caption and its value as one word ("Change:9,000", "SUB_TOTAL:1287.37"). The value counts as
-    cited when it is the word's start or end and the boundary is punctuation, so "152,000" never cites "52,000"."""
+    cited when it is the word's start or end and the boundary is punctuation between them, so neither "152,000" nor
+    "1,234.50" cites the end of itself, and the minus of "Disc:-5.00" is not a boundary."""
     w, v = word.strip(), value.strip()
     if not v or len(w) <= len(v):
         return False
-    return (w.endswith(v) and not w[-len(v) - 1].isalnum()) or (w.startswith(v) and not w[len(v)].isalnum())
+    return (w.endswith(v) and _boundary(w[: -len(v)][::-1], v[0])) or (
+        w.startswith(v) and _boundary(w[len(v) :], v[-1])
+    )
+
+
+def _boundary(rest: str, edge: str) -> bool:
+    """`rest` is what is left of the word, read outwards from the value; `edge` is the value's character next to it."""
+    if rest[0].isalnum() or rest[0] in MINUS + "/":
+        return False
+    return not (edge.isdecimal() and rest[0] in ".,:'’" and rest[1:2].isdecimal())
 
 
 def place(ids: list[int], words: dict[int, Word]) -> tuple[Box | None, int | None]:
@@ -204,20 +290,20 @@ def build(raw: list[dict[str, Any]], schema: Schema, doc: Document) -> tuple[lis
     words = {w.id: w for w in doc.words}
     out, dropped = [], 0
     for a in raw:
-        name, value = str(a.get("field", "")), str(a.get("value", "")).strip()
+        name, value = str(a.get("field", "")), _value(a.get("value"))
         spec = schema.field(name)
         if spec is None or not value:
             continue
         if not type_gate(spec.kind, value):
             dropped += 1
             continue
-        cited = [i for i in (_int(x) for x in a.get("word_ids") or []) if i is not None and i in words]
-        evidence, citation = cite_check(value, cited, words)
+        cited = [i for i in _ids(a.get("word_ids")) if i in words]
+        evidence, citation = cite_check(value, cited, words, spec.kind)
         box, page = place(evidence, words)
-        item = _int(a.get("item")) if spec.group else None
+        item = _item(a.get("item")) if spec.group else None
         out.append(
             Extracted(
-                name, value, item, _float(a.get("confidence")), tuple(cited), tuple(evidence), citation, box, page
+                name, value, item, _confidence(a.get("confidence")), tuple(cited), tuple(evidence), citation, box, page
             )
         )
     return out, dropped
@@ -243,7 +329,7 @@ def extract(
     if second:
         for a in parse_fields(reads[1].text):
             spec = schema.field(str(a.get("field", "")))
-            value = str(a.get("value", "")).strip()
+            value = _value(a.get("value"))
             if spec and value and type_gate(spec.kind, value):
-                others.append(Extracted(spec.name, value, _int(a.get("item")) if spec.group else None))
+                others.append(Extracted(spec.name, value, _item(a.get("item")) if spec.group else None))
     return Extraction(fields, others, reads, dropped)

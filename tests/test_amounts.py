@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from citefield.verify.amounts import amount, iban_ok, luhn_ok, tckn_ok, vkn_ok
+from citefield.amounts import amount, counts, iban_ok, luhn_ok, tckn_ok, vkn_ok
 
 # Widely published sample numbers (the Turkish IBAN example and the test TCKN 1000000014x). Assembled at run time so
 # no valid-looking identifier sits verbatim in the repository for the pre-publication scanner to flag.
@@ -49,3 +49,34 @@ def test_turkish_ids():
 
 def test_luhn():
     assert luhn_ok("4539 1488 0343 6467") and not luhn_ok("4539 1488 0343 6468")
+
+
+@pytest.mark.parametrize(
+    "text,value",
+    [
+        ("-$3.00", "-3.00"),
+        ("$-3.00", "-3.00"),
+        ("($3.00)", "-3.00"),
+        ("−3.00", "-3.00"),  # the typographic minus
+        ("3.00-", "-3.00"),
+        ("5,-", "5"),  # "no cents", not a minus
+        ("PRE-TAX 5.00", "5.00"),
+        ("Tax (8%)", "8"),
+        ("0.125", "0.125"),
+        (".50", "0.50"),
+        ("1,234.567", "1234.567"),
+        ("1234.567", "1234.567"),
+        ("12.3456", "12.3456"),
+        ("12,50,000.00", "1250000.00"),  # Indian grouping
+        ("1.234.567,89", "1234567.89"),
+        ("2 x 4.50", "2"),
+        ("4 50", "4"),  # a space joins only a group of three digits
+    ],
+)
+def test_amount_signs_and_separators(text, value):
+    assert amount(text) == Decimal(value)
+
+
+def test_a_count_can_mean_a_thousand_or_one_with_decimals():
+    assert counts("1,000") == {Decimal(1000), Decimal(1)} and counts("1") == {Decimal(1)}
+    assert counts("2x") == {Decimal(2)} and counts("0,512") == {Decimal("0.512")} and counts("x") == set()

@@ -1,10 +1,12 @@
 import json
+from dataclasses import replace
 
 import pytest
 
 from citefield.extract import (
     UnreadableAnswer,
     build,
+    cite_check,
     extract,
     output_schema,
     parse_fields,
@@ -164,3 +166,99 @@ def test_caption_merged_into_the_value_word_counts_as_cited():
     (change, price), _ = build([f("change", "9,000", [0]), f("item.total", "52,000", [1], item=1)], SCHEMA, doc)
     assert change.citation == "exact" and change.evidence == (0,)
     assert price.citation == "outside"  # a missing leading digit is a misread, not a caption
+
+
+def _line(*texts, line=0, start=0):
+    return [
+        Word(start + i, t, (i * 50.0, line * 30.0, i * 50.0 + 40, line * 30.0 + 20), 0, line, "ocr")
+        for i, t in enumerate(texts)
+    ]
+
+
+def _cite(kind, value, words, ids=None):
+    by_id = {w.id: w for w in words}
+    return cite_check(value, list(by_id) if ids is None else ids, by_id, kind)[1]
+
+
+@pytest.mark.parametrize(
+    "kind,printed,value,citation",
+    [
+        ("amount", ["1,234.50"], "1234.50", "exact"),  # the separator may be left out ...
+        ("amount", ["1.234,50"], "1234.50", "exact"),
+        ("amount", ["4,550"], "45.50", "outside"),  # ... but not moved
+        ("amount", ["12.3450"], "1,234.50", "outside"),
+        ("amount", ["1,234.50"], "234.50", "outside"),  # the end of a number is not a caption's value
+        ("amount", ["9,000"], "000", "outside"),
+        ("amount", ["4.50"], "50", "outside"),
+        ("amount", ["-3.00"], "3.00", "outside"),
+        ("amount", ["3.00"], "-3.00", "outside"),
+        ("amount", ["Disc:-5.00"], "5.00", "outside"),
+        ("amount", ["Disc:-5.00"], "-5.00", "exact"),
+        ("amount", ["(3.00)"], "-3.00", "exact"),
+        ("amount", ["-", "3.00"], "-3.00", "exact"),
+        ("amount", ["-$3.00"], "-3.00", "exact"),
+        ("amount", ["$33.10"], "33.10", "exact"),
+        ("amount", ["Rp", "45.500"], "Rp 45.500", "exact"),
+        ("amount", ["45", "00"], "45.00", "outside"),  # digits of two different words
+        ("amount", ["1", "234,50"], "1 234,50", "exact"),  # a printed thousands space
+        ("count", ["1,000"], "1000", "outside"),
+        ("count", ["2x"], "2", "outside"),
+        ("date", ["11/1/2024"], "1/11/2024", "outside"),
+        ("date", ["01/11/2024"], "1/11/2024", "outside"),
+        ("date", ["12", "March", "2026"], "12 March 2026", "exact"),
+        ("text", ["ŞOK"], "ÇOK", "outside"),
+        ("text", ["Москва"], "Казань", "outside"),
+        ("text", ["Москва"], "МОСКВА", "exact"),
+        ("text", ["1.5L"], "15L", "outside"),
+        ("text", ["CAFE"], "Café", "exact"),  # OCR drops diacritics
+    ],
+)
+def test_the_cited_words_must_say_the_value(kind, printed, value, citation):
+    assert _cite(kind, value, _line(*printed)) == citation
+
+
+def test_a_number_is_not_assembled_from_two_lines():
+    words = [*_line("1"), *_line("234.50", line=1, start=1)]
+    assert _cite("amount", "1 234.50", words) == "outside"
+
+
+def test_a_minus_printed_as_its_own_word_is_found_without_being_cited():
+    assert _cite("amount", "-3.00", _line("-", "3.00"), [1]) == "exact"
+
+
+def test_evidence_on_two_pages_is_partial():
+    a, b = _line("COFFEE", "HOUSE")
+    assert _cite("text", "COFFEE HOUSE", [a, replace(b, page=1)]) == "partial"
+
+
+def test_word_ids_in_any_shape():
+    ids = [ID[0, "COFFEE"], ID[0, "HOUSE"]]
+    for sent in (ids + ids, ", ".join(map(str, ids)), [str(i) for i in ids], [*ids, 99999, None, "x", True]):
+        (m,), _ = build([f("merchant", "COFFEE HOUSE") | {"word_ids": sent}], SCHEMA, DOC)
+        assert m.citation == "exact" and m.evidence == tuple(ids), sent
+    (total,), _ = build([f("total", "12.00") | {"word_ids": ID[4, "12.00"]}], SCHEMA, DOC)
+    assert total.citation == "exact"
+    (total,), _ = build([f("total", "12.00") | {"word_ids": None}], SCHEMA, DOC)
+    assert total.citation == "missing"
+
+
+def test_garbled_answers_do_not_become_values():
+    assert build([f("merchant", None, [0]), f("merchant", ["a"], [0]), f("merchant", True, [0])], SCHEMA, DOC)[0] == []
+    (m,), _ = build([f("merchant", "COFFEE\ud800\x00", [0], confidence=float("nan"))], SCHEMA, DOC)
+    assert m.value == "COFFEE?" and m.confidence is None
+    m.value.encode("utf-8")
+    values = [
+        build([f("total", "12.00", confidence=c)], SCHEMA, DOC)[0][0].confidence for c in (95, "0.5", -1, 1e9, "x")
+    ]
+    assert values == [0.95, 0.5, None, None, None]
+    items = [
+        build([f("item.total", "4.50", item=i)], SCHEMA, DOC)[0][0].item for i in (3, "3", 3.0, 10**30, -1, "a", True)
+    ]
+    assert items == [3, 3, 3, None, None, None, None]
+
+
+def test_an_empty_first_list_does_not_hide_the_real_one():
+    assert read_fields('{"fields": []} then {"fields": [{"field": "total", "value": "1"}]}') == [
+        {"field": "total", "value": "1"}
+    ]
+    assert read_fields('{"fields": []}') == [] and read_fields("sorry") is None
