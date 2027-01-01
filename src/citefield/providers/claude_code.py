@@ -19,6 +19,13 @@ from typing import Any
 from citefield.providers import ReadResult
 
 
+def resolved(out: dict[str, Any], asked: str) -> str:
+    """The model that answered: "sonnet" is an alias that moves to a newer model over time. The CLI lists the models a
+    call used; a small helper model may be among them, so the one that wrote the most is the reader."""
+    used = {m: int((u or {}).get("outputTokens") or 0) for m, u in (out.get("modelUsage") or {}).items()}
+    return max(used, key=lambda m: used[m]) if used else asked
+
+
 class ClaudeCodeProvider:
     name = "claude-code"
 
@@ -60,7 +67,7 @@ class ClaudeCodeProvider:
         )
         return ReadResult(
             str(out.get("result", "")),
-            self.model,
+            resolved(out, self.model),
             tokens_in,
             int(usage.get("output_tokens") or 0),
             out.get("total_cost_usd"),

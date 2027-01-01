@@ -20,17 +20,33 @@ def pct(x: float) -> str:
     return f"{x * 100:.1f}%"
 
 
+# What the aliases meant when the published reports were recorded (October 2026); newer reports name the model.
+ALIAS = {"sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
+
+
+def model_of(r: dict[str, Any]) -> str:
+    names = {ALIAS.get(m, m) for m in r.get("answered_by") or [r["model"]]}
+    if len(names) > 1:
+        raise SystemExit(f"one row cannot mix answers of several models: {', '.join(sorted(names))}")
+    return str(names.pop())
+
+
+def cost_of(costs: dict[str, float], model: str) -> str:
+    known = [c for m, c in costs.items() if model == m or model.startswith(f"{m}-")]  # dated ids: claude-x-20261001
+    return f"${known[0]:.4f}" if known else "not known"
+
+
 def row(r: dict[str, Any]) -> str:
     a, v, cost = r["accuracy"], r["review"], r["per_document"]["api_estimate_usd"]
     first, last = r.get("slice") or [0, r["documents"] - 1]
-    model = {"sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}.get(r["model"], r["model"])
+    model = model_of(r)
     caught = f"{v['wrong_sent_to_review']}/{v['wrong']}" if v["wrong"] else "0/0"
     # FATURA is numbered by template (1-50), CORD by document index
     span = f"templates {first + 1}-{last + 1}" if r["dataset"] == "fatura" else f"docs {first}-{last}"
     return (
         f"| {DATASET.get(r['dataset'], r['dataset'])}, {span} | `{model}` | {pct(a['value_rate'])} "
         f"| {pct(a['location_center'])} | {pct(v['auto_share'])} | {pct(v['auto_error_rate'])} | {caught} "
-        f"| ${cost.get(model, 0):.4f} |"
+        f"| {cost_of(cost, model)} |"
     )
 
 

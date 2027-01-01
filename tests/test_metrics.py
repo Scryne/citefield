@@ -1,10 +1,15 @@
 """The measurer is tested against deliberately broken outputs before any number from it is trusted."""
 
 import random
+import tomllib
+from pathlib import Path
 
 import pytest
 
+from citefield import __version__
+from citefield.eval import table
 from citefield.eval.metrics import Gold, Pred, match, summarize, values_equal
+from citefield.providers.claude_code import resolved
 
 KINDS = {"item.name": "text", "item.count": "count", "item.price": "amount", "total": "amount"}
 
@@ -109,3 +114,35 @@ def test_containment_only_when_asked():
     assert values_equal("id", "INV-0042", "Invoice No: INV-0042", containment=True)
     assert not values_equal("id", "INV-0042", "Invoice No: INV-0042")
     assert not values_equal("id", "42", "Invoice No: INV-0042", containment=True)  # too short to trust
+
+
+def _report(**over) -> dict:
+    return {
+        "dataset": "cord",
+        "documents": 2,
+        "slice": [0, 1],
+        "model": "sonnet",
+        "accuracy": {"value_rate": 1, "location_center": 1},
+        "review": {"auto_share": 1, "auto_error_rate": 0, "wrong": 0, "wrong_sent_to_review": 0},
+        "per_document": {"api_estimate_usd": {"claude-sonnet-5-5": 0.02}},
+    } | over
+
+
+def test_the_table_names_the_model_that_answered():
+    assert "`claude-sonnet-5-5`" in table.row(_report()) and "$0.0200" in table.row(_report())
+    newer = table.row(_report(answered_by=["claude-sonnet-5-6"]))
+    assert "`claude-sonnet-5-6`" in newer and "not known" in newer  # no price is not a price of zero
+    with pytest.raises(SystemExit):
+        table.row(_report(answered_by=["claude-sonnet-5-5", "claude-sonnet-5-6"]))
+
+
+def test_an_alias_is_resolved_from_the_answer():
+    usage = {"claude-haiku-5-5": {"outputTokens": 12}, "claude-sonnet-5-6": {"outputTokens": 900}}
+    assert resolved({"modelUsage": usage}, "sonnet") == "claude-sonnet-5-6"
+    assert resolved({}, "sonnet") == "sonnet"
+
+
+def test_one_version_everywhere():
+    """The release workflow compares the tag with pyproject.toml; `citefield --version` must say the same."""
+    root = Path(__file__).parents[1]
+    assert tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]["version"] == __version__

@@ -135,6 +135,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
         "slice": [a.start, a.start + a.n - 1],
         "provider": a.provider,
         "model": provider.model,
+        "answered_by": sorted({rd.model for rd in reads}),  # an alias like "sonnet" is resolved by the provider
         "second_read": not a.no_second,
         "accuracy": asdict(total("matches")),
         "citation": dict(sum((r["citation"] for r in results), Counter())),

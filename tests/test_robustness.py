@@ -13,7 +13,7 @@ from test_api import FakeProvider, client, receipt_pdf, run_queue, upload
 
 from citefield.api import create_app
 from citefield.providers import ReadResult
-from citefield.service import MAX_ATTEMPTS, Worker, clean_name
+from citefield.service import MAX_ATTEMPTS, Service, Worker, clean_name
 from citefield.store import _config, engine_for
 
 
@@ -133,6 +133,42 @@ def test_a_document_that_takes_the_program_down_is_set_aside(tmp_path):
     assert c.post(f"/api/documents/{doc_id}/retry").status_code == 202
     run_queue(service)
     assert c.get(f"/api/documents/{doc_id}").json()["status"] == "ready"
+
+
+@pytest.mark.parametrize("late", ["finishes", "fails"])
+def test_a_second_server_on_the_same_folder_does_not_undo_a_review(tmp_path, late):
+    class Slow(FakeProvider):
+        def read(self, prompt, images, json_schema=None):
+            if "OCR words" in prompt and not self.seen:
+                self.seen.append(1)
+                other = Service(tmp_path, FakeProvider)  # starts meanwhile and takes the document up again
+                other.recover()
+                run_queue(other)
+                doc = c.get(f"/api/documents/{doc_id}").json()
+                fid = doc["field_list"][0]["id"]
+                assert c.patch(f"/api/documents/{doc_id}/fields/{fid}", json={"value": "by hand"}).is_success
+            if late == "fails":
+                raise TimeoutError("timed out")
+            return super().read(prompt, images)
+
+    provider = Slow()
+    provider.seen = []
+    c, service = client(tmp_path, provider)
+    doc_id = upload(c).json()["id"]
+    service.process(service.claim_next())
+    doc = c.get(f"/api/documents/{doc_id}").json()
+    assert doc["status"] == "ready" and doc["field_list"][0]["value"] == "by hand"
+
+
+def test_logs_do_not_hold_what_the_document_says(tmp_path, caplog):
+    c, service = client(tmp_path, Answers("SECRET-4711 is the total", "{}"))
+    upload(c)
+    run_queue(service)
+    engine = engine_for(tmp_path)
+    with pytest.raises(Exception, match="no such table") as e, engine.begin() as conn:
+        conn.exec_driver_sql("INSERT INTO nowhere VALUES (?)", ("SECRET-4711",))
+    engine.dispose()
+    assert "failed" in caplog.text and "SECRET-4711" not in caplog.text + str(e.value)
 
 
 def test_an_existing_database_is_migrated_with_its_rows(tmp_path):

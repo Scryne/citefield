@@ -147,7 +147,11 @@ class Service:
     def _fail(self, doc_id: str, error: str) -> None:
         error = error.encode("utf-8", "replace").decode("utf-8")[:2000]
         with self.store.session() as s:
-            s.execute(update(DocumentRow).where(DocumentRow.id == doc_id).values(status="failed", error=error))
+            s.execute(
+                update(DocumentRow)
+                .where(DocumentRow.id == doc_id, DocumentRow.status != "ready")
+                .values(status="failed", error=error)
+            )
 
     def _process(self, doc_id: str, schema_name: str) -> None:
         try:
@@ -161,7 +165,7 @@ class Service:
         rows = results(ex, verdict)
         with self.store.session() as s:
             row = s.get(DocumentRow, doc_id)
-            if row is None:
+            if row is None or row.status == "ready":  # a second server on this folder was faster; keep its reviews
                 return
             row.provider, row.model = provider.name, provider.model
             row.pages = [
