@@ -47,6 +47,8 @@ How to read it:
 - Every auto-approved wrong value was checked by hand. On CORD, both were item names printed over two lines and cut
   to the first line. On FATURA, all five were values printed on the invoice that the dataset does not label (FATURA
   labels only some fields per template), so they count as wrong here although they are right.
+- The table was measured in October 2026. To measure the same model again, name it in full: the alias `sonnet` of
+  Claude Code has moved to a newer model since. Each report records the model that answered.
 - The checks were tuned on documents 0-24 of CORD and templates 1-30 of FATURA. The rows above are the slices that were
   not looked at while tuning.
 
@@ -66,19 +68,23 @@ Open http://127.0.0.1:8484, choose a schema (invoice or receipt) and drop files.
 ### Python
 
 ```bash
-pip install citefield        # or: uvx citefield
+git clone https://github.com/Scryne/citefield && cd citefield
+(cd ui && npm ci && npm run build)   # the review UI; needs Node 24
+uv tool install .                    # puts `citefield` on your PATH
 export ANTHROPIC_API_KEY=sk-ant-...
 citefield serve              # review UI and API on http://127.0.0.1:8484
 citefield extract invoice.pdf --schema invoice > fields.json
 ```
 
-Python 3.11 or newer. OCR runs on the CPU (RapidOCR); no GPU is needed unless you run the model locally.
+Citefield is not on PyPI: **the package named `citefield` there is another project**, so do not `pip install` it.
+
+Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). OCR runs on the CPU (RapidOCR); no GPU is needed unless you run the model locally.
 
 ### Choosing a model
 
 | Provider | Set | Notes |
 |---|---|---|
-| Anthropic (default) | `ANTHROPIC_API_KEY`, optionally `CITEFIELD_MODEL=claude-haiku-5-5` | Sonnet is the reference. Haiku is about 20x cheaper; on the tuning slice it read receipt values better (97.1%) but put fewer boxes on the right words (91.7%). |
+| Anthropic (default) | `ANTHROPIC_API_KEY`, optionally `CITEFIELD_MODEL=claude-haiku-5-5` | Sonnet is the reference. Haiku is about 20x cheaper per token and 11x to 13x per document (it writes longer answers); on the tuning slice it read receipt values better (97.1%) but put fewer boxes on the right words (91.7%). |
 | Any OpenAI-compatible API | `CITEFIELD_PROVIDER=openai`, `OPENAI_API_KEY`, `CITEFIELD_BASE_URL`, `CITEFIELD_MODEL` | OpenAI, OpenRouter, vLLM, NVIDIA NIM. Needs a vision model. |
 | Ollama (private mode) | `CITEFIELD_PROVIDER=ollama`, `CITEFIELD_MODEL=qwen3-vl:8b` | Nothing leaves the machine. In development `qwen3-vl:8b` matched Claude on values but put about 87% of boxes on the right words on receipts (Claude: 97%). Needs a GPU with 8 GB; on a laptop RTX 4060 one receipt takes about a minute per read. Citefield talks to Ollama's own API (not `/v1`) so it can turn the model's thinking off and size the context window: it starts at 8,192 tokens and doubles, up to 32,768, only when an answer shows the window was too small. Text-only models are not supported: they lose about half the values on receipts. |
 
@@ -86,7 +92,7 @@ Python 3.11 or newer. OCR runs on the CPU (RapidOCR); no GPU is needed unless yo
 
 **Review.** A document opens on the first value that needs a person, with a summary of which checks flagged what.
 `j`/`k` move, `a` approves, `e` edits the value, `c` re-cites it by clicking the right words on the page, `Enter`
-saves, `[`/`]` go to the previous or next document that needs review, `?` lists the shortcuts. Corrections keep the
+saves, `Esc` cancels, `[`/`]` go to the previous or next document that needs review, `?` lists the shortcuts. Corrections keep the
 value as it was read next to the new one. Line items have their own grid; schema fields neither read found are listed
 as not found instead of silently missing.
 
@@ -152,11 +158,14 @@ same images repeated the same misreads, while the same model without the OCR wor
 
 ## Limits
 
-- **No login.** v1 is single-user and binds to `127.0.0.1`. Put it behind an authenticating proxy before exposing it.
+- **No login.** v1 is single-user and binds to `127.0.0.1`. Put it behind an authenticating proxy before exposing it,
+  and list the public host name in `CITEFIELD_ALLOWED_HOSTS` (comma-separated); requests for other names and writes from
+  other sites are refused.
 - English-language and Latin-script documents only have been measured.
-- The review UI's re-cite mode needs a mouse; editing values works from the keyboard.
-- A model answer that holds no field list (cut short, prose only) fails the document with a message instead of
-  finishing it empty; read it again from the documents list.
+- A document has at most 50 pages (`CITEFIELD_MAX_PAGES`) and 25 MB. Encrypted PDFs are refused with a message.
+- Run one server per data directory. A second one does not undo reviews, but it may read a document twice.
+- A model answer that holds no field list or none of the schema's fields, or that was cut short, fails the document with
+  a message instead of finishing it empty; read it again from the documents list.
 - The `anthropic` provider is covered by unit tests but has not yet been run against the live API; the published
   numbers were measured through Claude Code (`--provider claude-code`, same Sonnet and Haiku models).
 
@@ -166,7 +175,7 @@ same images repeated the same misreads, while the same model without the OCR wor
 uv sync                      # Python 3.13, dev tools included
 uv run pytest                # unit and API tests
 cd ui && npm ci && npm run build && npx playwright test   # UI end to end against the real app, fake model
-uv run citefield eval cord 25 --start 25 anthropic        # reproduce a row of the table (data: see below)
+uv run --extra eval citefield eval cord 25 --start 25 anthropic claude-sonnet-5-5   # measure a row again (data: see below)
 ```
 
 Evaluation data is not in the repository. Put the CORD v2 validation parquet in `.veri/cord/validation.parquet` and the

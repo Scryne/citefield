@@ -3,30 +3,23 @@
 > **Ne bu dosya:** sertifika değil **envanter**. Ölçülen gerçek durum; "yok" yazan satır kusur değil, kayıt.
 > Faz durumu `docs/Roadmap.md`'de; bu dosya son ölçümü tutar.
 
-**Ölçüm tarihi:** 2026-11-25 (önceki: 2026-11-13)
+**Ölçüm tarihi:** 2027-01-01 (önceki: 2026-11-25)
 **Tek cümle:** Fatura/fiş gibi belgelerden değer çıkaran, her değeri belgedeki kutusuna bağlayan, kurallardan ya da
 ikinci okumadan geçemeyeni insana inceleme kuyruğuna koyan yerel uygulama (Python API + React arayüz). Faz 1–7.5
-tamam; repo public. Kalan iş yayın ve gerçek kullanıcı (Faz 8), ikisi de dışarıya bağlı.
+tamam; repo public. Kalan: arayüzün yeniden tasarımı (ayrı tur), dağıtım adı, yayın ve gerçek kullanıcı (Faz 8).
 
-**Yayına hazır karnesi (2026-11-25):** Kod ✅ · Ürün ✅ · Ön yüz ✅ (cila) · Belge ✅ · Kapı ✅ · Dış adımlar listeli.
-Bitiş çizgisi ScryneOS `🎯 100-Command-Center/Yayina-Hazir-Karnesi.md`'de. Bu çizgiden sonra bulunan şey projeyi yeniden
-açmaz, aşağıdaki "v2 fikirleri"ne girer.
+## Ne çalışıyor (2027-01-01'de ölçüldü)
 
-## Ne çalışıyor (2026-11-25'te ölçüldü)
+- **Python:** `ruff` + `ruff format --check` + `mypy` temiz, pytest 258/258 (3.11 ve 3.13).
+- **Arayüz:** `oxlint` 0, `npm run build` 0, `npm audit` 0. **Playwright:** 15/15 (gerçek uygulama, sahte model).
+- **Dependabot:** #17 ve #19 yerelde birleştirildi.
+- **pip-audit:** 1 açık, pillow 13.0.0 CVE-2026-137940; düzeltilmiş sürüm yok, istisna eklenmedi.
+- **Gerçek modelle uçtan uca:** kurulu wheel, gerçek tarayıcı, iki belge. Değerlerin hepsi doğru; kendi toplamı tutmayan
+  faturada dört tutar incelemeye düştü. Yükleme, düzeltme, onay, Excel/CSV/JSON çalıştı.
+- **Kod denetimi:** bulgular, kanıt ve durumları `docs/denetim-2027-01-01.md`. Arayüzün bütün işlevleri
+  `docs/arayuz-islev-envanteri.md`.
 
-- **Python:** `ruff` + `ruff format --check` + `mypy` temiz, pytest 99/99.
-- **Arayüz:** `oxlint` 0, `tsc -b` 0, `vite build` 0; `npm audit` 0.
-- **Playwright:** 6/6 (gerçek uygulama, sahte model).
-- **Dependabot:** #9 (python, 10) ve #10 (ui, 7) yerelde birleştirildi, push edildi; açık PR yok.
-- **Gerçek veriyle uçtan uca (yeni):** CORD doğrulama setinden iki taranmış fiş, `ollama` + `qwen3-vl:8b`, gerçek
-  sunucu ve tarayıcı. Fiş 39: 16 alanın 16'sı CORD cevabıyla aynı, 2'si incelemeye (kısmi alıntı), arayüzde `a` ile
-  onaylandı, "All 16 values checked"; CSV dışa aktarma her satırda sayfa + kutu. Fiş 41 (11 kalem, servis bedeli): 55
-  alan, 37'si incelemede; kurallar yerel modelin hatalarını yakaladı (yalnız satır toplamı basılı fişte aynı sayıyı hem
-  birim fiyat hem toplam yazması, bölünen ürün adları). Konsol hatası 0.
-- **Gezi:** 9 rota (genel bakış, belgeler, inceleme süzgeci, gerçek fişin inceleme sayfası, şemalar, şema, yeni şema,
-  ayarlar, bilinmeyen adres) × 4 genişlik × 2 tema = 72 kare, taşma 0, konsol 0, başarısız istek 0.
-
-## Bu turda bulunan ve düzeltilen (2026-11-25)
+## 2026-11-25 turunda bulunan ve düzeltilen
 
 Testlerin hepsi yeşilken gerçek veriyle ilk denemede çıktılar:
 
@@ -52,6 +45,8 @@ Her biri için düzeltmeden önceki davranışı reddeden test var (`test_provid
 - `anthropic` sağlayıcısı birim testlerle kapsanıyor, canlı API'ye karşı koşulmadı (Scryne 10-24: API denemesi yok;
   README'de yazıyor). Yayımlanan sayılar Claude Code üzerinden aynı modellerle ölçüldü.
 - README'deki doğruluk tabloları `service` alanından önceki `receipt` şemasıyla ölçüldü (Faz 7, 10-24).
+- Konteyner root olarak çalışıyor; değiştirmek var olan `/data` birimlerini etkiler (Scryne kararı).
+- Aynı veri klasöründe iki sunucu desteklenmiyor: kararlar korunur, belge iki kez okunabilir.
 - Yerel modelde (qwen3-vl:8b) servis bedelli, çok kalemli fişlerde inceleme oranı yüksek (fiş 41: 37/55). Kurallar
   hataları yakalıyor, otomatik onay oranı düşük.
 - Ayarlar sayfası veri dizininin yerel yolunu gösteriyor (tek kullanıcılı yerel uygulama için bilerek); ekran
@@ -59,6 +54,8 @@ Her biri için düzeltmeden önceki davranışı reddeden test var (`test_provid
 
 ## Dış adımlar (kodla çözülmez, Scryne'da)
 
+0. Dağıtım adı: PyPI'daki `citefield` 2026-11-05'ten beri başkasının projesi. Yeni ad seçilmeli; seçilince `pyproject.toml`
+   `name`, README ve `release.yml` birlikte değişir (modül ve komut adı `citefield` kalabilir).
 1. PyPI: pypi.org'da proje için "trusted publisher" kaydı (repo `Scryne/citefield`, workflow `release.yml`), sonra
    `v0.1.0` etiketi. Etiket push'u yayındır.
 2. Lansman gönderileri (Show HN, r/selfhosted vb.): metin hazırlanabilir, göndermek Scryne'ın.
@@ -68,6 +65,6 @@ Her biri için düzeltmeden önceki davranışı reddeden test var (`test_provid
 ## v2 fikirleri (bu turdan sonra bulunanlar buraya)
 
 - Haiku'nun ayrılmış dilimi (Faz 7'de bellek baskısıyla yarım kaldı).
-- SVG kutu katmanında klavyeyle yeniden alıntı (şu an fare gerekiyor).
+- ~~SVG kutu katmanında klavyeyle yeniden alıntı~~ (2027-01-01'de yapıldı: Tab + Boşluk).
 - Yerel modelde "yalnız satır toplamı basılı" fişler için istem ipucu (birim fiyatı uydurmasın).
 - Çok kullanıcı, giriş, kiracı, ödeme, webhook (SaaS, v2 kapsamı).

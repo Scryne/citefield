@@ -9,6 +9,8 @@ services:
       CITEFIELD_PROVIDER: ${CITEFIELD_PROVIDER:-anthropic}  # anthropic | openai | ollama
       CITEFIELD_MODEL: ${CITEFIELD_MODEL:-}
       CITEFIELD_BASE_URL: ${CITEFIELD_BASE_URL:-}  # e.g. http://host.docker.internal:11434/v1 for Ollama
+      CITEFIELD_ALLOWED_HOSTS: ${CITEFIELD_ALLOWED_HOSTS:-}  # the public name, when a proxy is in front
+      CITEFIELD_MAX_PAGES: ${CITEFIELD_MAX_PAGES:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     extra_hosts:

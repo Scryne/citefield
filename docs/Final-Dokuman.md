@@ -32,7 +32,7 @@ README'de yayımlanır. v1 tek kullanıcılı self-host; barındırılan çok ki
 | İş kuyruğu | Süreç içi işçi, SQLite tablosu üzerinde | v1'de Redis/Celery gereksiz parça; v2'de değişir |
 | Dışa aktarım | JSON, CSV (stdlib), XLSX (`XlsxWriter`) | Yalnız yazma; openpyxl 2024-06'dan beri sürüm çıkarmadı |
 | Arayüz | React 19 + TypeScript + Vite 8 (Node ≥ 20.19), TanStack Query 5; derlenmiş hali FastAPI'den statik servis | Sayfa PNG + SVG kutu katmanı; pdf.js gerekmez, kutular sunucu koordinatıyla birebir |
-| Kurulum | `pip install citefield` / `uvx citefield serve`, ayrıca tek imajlı `docker compose` | "tek komut": kütüphane, CLI ve sunucu aynı paket. Emsal: docling-serve tek konteyner; Unstract ~24 servis (Redis, RabbitMQ, MinIO, 11 Celery işçisi). Tek konteyner + Redis'siz kurulum README'de fark olarak yazılır |
+| Kurulum | `pip install` / `uvx` (2027-01-01: PyPI'daki `citefield` adı başkasının, yeni ad seçilene kadar kaynaktan `uv tool install .`), ayrıca tek imajlı `docker compose` | "tek komut": kütüphane, CLI ve sunucu aynı paket. Emsal: docling-serve tek konteyner; Unstract ~24 servis (Redis, RabbitMQ, MinIO, 11 Celery işçisi). Tek konteyner + Redis'siz kurulum README'de fark olarak yazılır |
 | Yerel model | Ollama + `qwen3-vl:8b` (GPU) | S3: değer eşit, fiş konumu %87; "gizli mod" |
 | Test, kalite | pytest, ruff, mypy; Vitest + Playwright (arayüz) | CI'de lint + test + build |
 | Model kimlikleri | `config/models.toml` | Sağlık nöbeti izler; kodda gömülü model adı yok |
