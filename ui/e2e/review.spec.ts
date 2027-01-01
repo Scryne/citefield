@@ -63,6 +63,7 @@ test('review a receipt with the keyboard: approve, correct, re-cite, export, del
   const download = page.waitForEvent('download')
   await page.getByRole('menuitem', { name: /^CSV/ }).click()
   expect((await download).suggestedFilename()).toBe('coffee-receipt.csv')
+  await expect(page.getByRole('menuitem', { name: /^CSV/ })).toHaveCount(0) // the menu closes, so Export opens it again
 
   // delete asks first, then returns to the empty list
   await page.getByRole('button', { name: 'More actions' }).click()

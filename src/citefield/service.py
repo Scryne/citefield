@@ -167,7 +167,8 @@ class Service:
             row = s.get(DocumentRow, doc_id)
             if row is None or row.status == "ready":  # a second server on this folder was faster; keep its reviews
                 return
-            row.provider, row.model = provider.name, provider.model
+            # the model that answered, not the alias it was asked by
+            row.provider, row.model = provider.name, ex.reads[0].model if ex.reads else provider.model
             row.pages = [
                 {"index": p.index, "width": p.width, "height": p.height, "source": p.source} for p in doc.pages
             ]

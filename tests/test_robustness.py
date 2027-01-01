@@ -74,6 +74,14 @@ def test_one_read_timing_out_fails_the_document(tmp_path):
     assert doc["status"] == "failed" and "timed out" in doc["error"] and doc["field_list"] == []
 
 
+def test_the_document_names_the_model_that_answered(tmp_path):
+    class Alias(FakeProvider):
+        def read(self, prompt, images, json_schema=None):
+            return ReadResult(super().read(prompt, images).text, "model-5-6")
+
+    assert read_one(tmp_path, Alias())[2]["model"] == "model-5-6"
+
+
 # --- the worker survives
 
 

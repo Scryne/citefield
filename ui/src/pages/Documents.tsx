@@ -438,7 +438,7 @@ function RowMenu({ doc, onDelete, onRetry }: { doc: DocumentSummary; onDelete: (
             </Menu.Item>
             {doc.status === 'ready' &&
               (['xlsx', 'csv', 'json'] as const).map((f) => (
-                <Menu.LinkItem key={f} href={api.exportUrl(doc.id, f)} download className={item}>
+                <Menu.LinkItem closeOnClick key={f} href={api.exportUrl(doc.id, f)} download className={item}>
                   <span className="w-4" />
                   Export {f === 'xlsx' ? 'Excel' : f.toUpperCase()}
                 </Menu.LinkItem>

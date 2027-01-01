@@ -32,6 +32,7 @@ export function ExportMenu({
           <Menu.Popup className="flex min-w-56 flex-col rounded-md border border-border bg-surface p-1 shadow-lg">
             {FORMATS.map((f) => (
               <Menu.LinkItem
+                closeOnClick
                 key={f.format}
                 href={href(f.format)}
                 download
