@@ -2,7 +2,7 @@ import { Menu } from '@base-ui/react/menu'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Ellipsis, FileImage, FileText, Inbox, RotateCcw, Search, Trash2, Upload, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { api, type DocumentSummary } from '../api'
+import { api, ApiError, type DocumentSummary } from '../api'
 import { Page } from '../components/AppShell'
 import { useDocuments } from '../queries'
 import { ConfirmDelete } from '../components/ConfirmDelete'
@@ -41,10 +41,19 @@ export function Documents() {
   const [confirmIds, setConfirmIds] = useState<string[] | null>(null)
 
   const remove = useMutation({
-    mutationFn: (ids: string[]) => Promise.all(ids.map((id) => api.remove(id))),
-    onSuccess: (_, ids) => {
-      setSelected((s) => new Set([...s].filter((id) => !ids.includes(id))))
-      setConfirmIds(null)
+    mutationFn: async (ids: string[]) => {
+      const results = await Promise.allSettled(ids.map((id) => api.remove(id)))
+      // already gone counts as deleted; the rest stay selected and in the dialog, so trying again means only them
+      const failed = ids.filter((_, i) => {
+        const r = results[i]
+        return r.status === 'rejected' && !(r.reason instanceof ApiError && r.reason.status === 404)
+      })
+      setSelected((s) => new Set([...s].filter((id) => !ids.includes(id) || failed.includes(id))))
+      setConfirmIds(failed.length ? failed : null)
+      if (failed.length) {
+        const first = results.find((r) => r.status === 'rejected') as PromiseRejectedResult
+        throw new Error(`${ids.length - failed.length} of ${ids.length} deleted, then: ${(first.reason as Error).message}`)
+      }
     },
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ['documents'] })
@@ -180,7 +189,7 @@ export function Documents() {
               <Skeleton key={i} className="h-10" />
             ))}
           </div>
-        ) : docs.isError ? (
+        ) : docs.isLoadingError ? (
           <div className="p-4">
             <ErrorNote>
               Could not load documents: {docs.error.message}. Check that `citefield serve` is running, then reload.
@@ -349,6 +358,11 @@ export function Documents() {
         )}
       </Card>
 
+      {docs.isRefetchError && (
+        <div className="pt-3">
+          <ErrorNote>Could not refresh the list: {docs.error.message}. What you see may be out of date.</ErrorNote>
+        </div>
+      )}
       {retry.isError && (
         <div className="pt-3">
           <ErrorNote>Could not queue the document again: {retry.error.message}</ErrorNote>
@@ -357,7 +371,11 @@ export function Documents() {
 
       <ConfirmDelete
         open={confirmIds !== null}
-        onOpenChange={(o) => !o && setConfirmIds(null)}
+        onOpenChange={(o) => {
+          if (o) return
+          setConfirmIds(null)
+          remove.reset()
+        }}
         title={confirmDocs.length === 1 ? 'Delete this document?' : `Delete ${confirmDocs.length} documents?`}
         confirm={confirmDocs.length === 1 ? 'Delete document' : `Delete ${confirmDocs.length} documents`}
         onConfirm={() => confirmIds && remove.mutate(confirmIds)}

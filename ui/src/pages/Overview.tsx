@@ -1,5 +1,6 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, CircleCheck, Download, FileSearch, ScanText, Upload } from 'lucide-react'
+import { useEffect } from 'react'
 import { api, type FieldStatus, type Trigger } from '../api'
 import { Page } from '../components/AppShell'
 import { useDocuments } from '../queries'
@@ -22,11 +23,12 @@ const LEGEND: { status: FieldStatus; swatch: string }[] = [
 
 export function Overview() {
   const docs = useDocuments()
-  const stats = useQuery({
-    queryKey: ['stats', DAYS, docs.dataUpdatedAt],
-    queryFn: () => api.stats(DAYS),
-    placeholderData: (prev) => prev,
-  })
+  const stats = useQuery({ queryKey: ['stats', DAYS], queryFn: () => api.stats(DAYS) })
+  // the totals follow the list, which is asked for again while documents are being read
+  const qc = useQueryClient()
+  useEffect(() => {
+    if (docs.dataUpdatedAt) qc.invalidateQueries({ queryKey: ['stats', DAYS] })
+  }, [qc, docs.dataUpdatedAt])
 
   const upload = (
     <UploadDialog
@@ -38,7 +40,7 @@ export function Overview() {
     />
   )
 
-  if (docs.isError || stats.isError)
+  if (docs.isLoadingError || stats.isLoadingError)
     return (
       <Page>
         <PageHeader title="Overview" />
@@ -71,12 +73,19 @@ export function Overview() {
   const waitingFields = waiting.reduce((n, d) => n + d.to_review, 0)
   const checked = s.fields.auto + s.fields.approved + s.fields.corrected + s.fields.review
   const reading = s.documents.queued + s.documents.processing
-  const triggers = (Object.entries(s.triggers) as [Trigger, number][]).map(([t, v]) => ({ label: TRIGGER_LABEL[t], value: v }))
+  const triggers = (Object.entries(s.triggers) as [Trigger, number][]).map(([t, v]) => ({ label: TRIGGER_LABEL[t] ?? t, value: v }))
   const inRange = s.per_day.reduce((n, d) => n + d.documents, 0)
 
   return (
     <Page>
       <PageHeader title="Overview" description={`What came in and what the checks did, last ${DAYS} days.`} actions={upload} />
+      {(docs.isRefetchError || stats.isRefetchError) && (
+        <div className="pb-4">
+          <ErrorNote>
+            Could not refresh: {(docs.error ?? stats.error)?.message}. What you see may be out of date.
+          </ErrorNote>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <Card aria-labelledby="queue-h" className="flex flex-col lg:col-span-7">

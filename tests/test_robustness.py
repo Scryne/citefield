@@ -46,7 +46,8 @@ def test_values_read_1_skipped_are_put_up_for_review(tmp_path):
     c, _, doc = read_one(tmp_path, Answers(first, fields_json(("merchant", "COFFEE HOUSE"), ("total", "7.50"))))
     total = next(f for f in doc["field_list"] if f["name"] == "total")
     assert total["status"] == "review" and total["citation"] == "missing" and total["box"] is None
-    assert "only the second read" in total["reasons"][0] and doc["to_review"] == 1
+    assert total["triggers"] == ["second_read"] and doc["to_review"] == 1
+    assert "only the second read" in total["reasons"][0]
     assert c.get("/api/stats").json()["triggers"] == {"second_read": 1}
 
 

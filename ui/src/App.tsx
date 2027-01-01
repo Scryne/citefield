@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Tooltip } from '@base-ui/react/tooltip'
 import { FileQuestion } from 'lucide-react'
-import { lazy, Suspense, useEffect } from 'react'
+import { Component, lazy, Suspense, useEffect, type ReactNode } from 'react'
 import { AppShell, Page } from './components/AppShell'
-import { Card, EmptyState, Skeleton } from './components/ui'
+import { Button, Card, EmptyState, ErrorNote, Skeleton } from './components/ui'
 import { buttonClass } from './components/styles'
 import { linkProps, useLocation } from './lib'
 import { Overview } from './pages/Overview'
@@ -24,6 +24,25 @@ function PageLoading() {
       </div>
     </Page>
   )
+}
+
+/** A page that throws, or a page file that is gone after an upgrade, leaves the navigation and a way on. */
+class PageBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null }
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+  render() {
+    if (!this.state.error) return this.props.children
+    return (
+      <Page>
+        <div className="flex flex-col items-start gap-3">
+          <ErrorNote>This page could not be shown: {this.state.error.message}</ErrorNote>
+          <Button onClick={() => window.location.reload()}>Reload</Button>
+        </div>
+      </Page>
+    )
+  }
 }
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } })
@@ -72,7 +91,11 @@ function Routes() {
     document.title = `${title} · Citefield`
     window.scrollTo(0, 0)
   }, [title, path])
-  return node
+  return (
+    <PageBoundary key={path}>
+      <Suspense fallback={<PageLoading />}>{node}</Suspense>
+    </PageBoundary>
+  )
 }
 
 export default function App() {
@@ -80,9 +103,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <Tooltip.Provider delay={300}>
         <AppShell>
-          <Suspense fallback={<PageLoading />}>
-            <Routes />
-          </Suspense>
+          <Routes />
         </AppShell>
       </Tooltip.Provider>
     </QueryClientProvider>

@@ -17,7 +17,9 @@ MIGRATIONS = Path(__file__).parent / "migrations"
 def engine_for(data_dir: Path) -> Engine:
     data_dir.mkdir(parents=True, exist_ok=True)
     engine = create_engine(
-        f"sqlite:///{(data_dir / 'citefield.db').as_posix()}", connect_args={"check_same_thread": False}
+        f"sqlite:///{(data_dir / 'citefield.db').as_posix()}",
+        connect_args={"check_same_thread": False},
+        hide_parameters=True,
     )
 
     @event.listens_for(engine, "connect")

@@ -23,7 +23,9 @@ export function LineItems({
   if (!items.length) return <p className="px-1 py-6 text-center text-muted">This document has no line items.</p>
   const columns = [...new Set(items.map((f) => f.name))]
   const rows = [...new Set(items.map((f) => f.item!))].sort((a, b) => a - b)
-  const at = new Map(items.map((f) => [`${f.item}:${f.name}`, f]))
+  // a cell can hold two values when a read gave one item the same field twice; both are shown
+  const at = new Map<string, Field[]>()
+  for (const f of items) at.set(`${f.item}:${f.name}`, [...(at.get(`${f.item}:${f.name}`) ?? []), f])
   // amounts and counts read better right-aligned; the anchor (name) column is text
   const numeric = (name: string) => items.some((f) => f.name === name && /^[-+]?[\d.,\s]+$/.test(f.value))
   return (
@@ -44,11 +46,13 @@ export function LineItems({
             <tr key={n}>
               <td className="px-2 py-1.5 text-muted tabular-nums">{n}</td>
               {columns.map((c) => {
-                const f = at.get(`${n}:${c}`)
-                if (!f) return <td key={c} className="px-2 text-muted">–</td>
+                const cell = at.get(`${n}:${c}`)
+                if (!cell) return <td key={c} className="px-2 text-muted">–</td>
                 return (
                   <td key={c} className="p-0.5">
+                    {cell.map((f) => (
                     <button
+                      key={f.id}
                       type="button"
                       onClick={() => onSelect(f.id)}
                       aria-pressed={f.id === activeId}
@@ -60,8 +64,9 @@ export function LineItems({
                         f.id === activeId && 'ring-1 ring-primary ring-inset',
                       )}
                     >
-                      {f.value}
+                      {f.value || '–'}
                     </button>
+                    ))}
                   </td>
                 )
               })}

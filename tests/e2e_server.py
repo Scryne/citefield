@@ -17,7 +17,8 @@ from citefield.api import create_app  # noqa: E402
 
 
 def main() -> None:
-    data = Path(tempfile.mkdtemp(prefix="citefield-e2e-"))
+    tmp = tempfile.TemporaryDirectory(prefix="citefield-e2e-", ignore_cleanup_errors=True)
+    data = Path(tmp.name)
     app = create_app(data, lambda: FakeProvider(second_total="7.80"), worker=True)
     service = app.state.service
     doc_id = service.submit("coffee-receipt.pdf", receipt_pdf(), "receipt")
@@ -26,6 +27,8 @@ def main() -> None:
     (data / "e2e-doc-id").write_text(doc_id)
     print(f"E2E_DOC {doc_id}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
+    service.store.engine.dispose()
+    tmp.cleanup()
 
 
 if __name__ == "__main__":

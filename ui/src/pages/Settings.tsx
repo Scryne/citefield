@@ -78,6 +78,13 @@ export function Settings() {
                 <Row label="Model" hint="CITEFIELD_MODEL; empty means the provider's default">
                   <span className="font-mono">{s.model ?? 'default'}</span>
                 </Row>
+                {s.provider_error && (
+                  <Row label="Problem" hint="Documents will fail to read until this is fixed and the server restarted.">
+                    <span role="alert" className="text-danger-fg">
+                      {s.provider_error}
+                    </span>
+                  </Row>
+                )}
                 {s.base_url && (
                   <Row label="Base URL" hint="CITEFIELD_BASE_URL">
                     <span className="font-mono">{s.base_url}</span>

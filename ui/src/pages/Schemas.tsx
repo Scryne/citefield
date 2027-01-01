@@ -55,6 +55,7 @@ export function Schemas() {
                       <Badge tone="primary">Custom</Badge>
                     )}
                   </div>
+                  {s.error && <p className="text-xs text-pretty break-words text-danger-fg">{s.error}</p>}
                   <p className="line-clamp-2 min-h-10 text-pretty text-muted">
                     {s.description && s.description !== s.name ? s.description : `Fields for ${s.name} documents.`}
                   </p>

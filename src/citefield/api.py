@@ -47,6 +47,7 @@ class FieldOut(BaseModel):
     page: int | None
     status: str
     reasons: list[str]
+    triggers: list[str]  # the checks behind the reasons: citation, confidence, second_read, rule, collision, line_item
     version: int  # send it back with a decision, so it is refused when the field changed in the meantime
 
 
@@ -93,6 +94,7 @@ def _field(f: FieldRow) -> FieldOut:
         page=f.page,
         status=f.status,
         reasons=f.reasons,
+        triggers=list(dict.fromkeys(trigger(r) for r in f.reasons)),
         version=f.version,
     )
 
@@ -330,8 +332,10 @@ def create_app(
     def schema(name: str) -> dict[str, Any]:
         try:
             return _schema(name, service.schema(name), name in BUNDLED_SCHEMAS)
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError:
             raise HTTPException(404, "schema not found") from None
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            raise HTTPException(422, f"this schema cannot be used: {e}") from None
 
     @app.put("/api/schemas/{name}")
     def save_schema(

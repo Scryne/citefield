@@ -33,17 +33,6 @@ import { cn, linkProps, navigate, orderFields } from '../lib'
 
 const ZOOMS = [1, 1.5, 2, 3]
 
-// the same classification the server's overview uses (citefield.verify.TRIGGERS)
-const TRIGGERS: [string, Trigger][] = [
-  ['is also cited as', 'collision'],
-  ['second read', 'second_read'],
-  ['confidence', 'confidence'],
-  ['does not hold', 'rule'],
-  ['check digit', 'rule'],
-  ['cited', 'citation'],
-]
-const trigger = (reason: string) => TRIGGERS.find(([k]) => reason.includes(k))?.[1] ?? 'rule'
-
 export function Review({ id }: { id: string }) {
   const qc = useQueryClient()
   const doc = useQuery({
@@ -73,7 +62,8 @@ export function Review({ id }: { id: string }) {
   const activeId = chosenId ?? ordered[0]?.id ?? null
   const active = ordered.find((f) => f.id === activeId) ?? null
   // the page follows the active field; otherwise the reviewer's own choice
-  const shownPage = active?.page ?? pageIndex
+  // while a box is being fixed the reviewer may have to look for the words on another page
+  const shownPage = recitingId !== null ? pageIndex : (active?.page ?? pageIndex)
   const words = useQuery({
     queryKey: ['words', id, shownPage],
     queryFn: () => api.words(id, shownPage),
@@ -95,6 +85,8 @@ export function Review({ id }: { id: string }) {
   const patch = useMutation({
     mutationFn: (v: { fieldId: number; body: Parameters<typeof api.patchField>[2] }) => api.patchField(id, v.fieldId, v.body),
     onSuccess: (field) => {
+      // a changed value also changes the document's checks
+      qc.invalidateQueries({ queryKey: ['document', id] })
       qc.setQueryData<DocumentDetail>(['document', id], (d) => {
         if (!d) return d
         const list = d.field_list.map((f) => (f.id === field.id ? field : f))
@@ -107,15 +99,22 @@ export function Review({ id }: { id: string }) {
       qc.invalidateQueries({ queryKey: ['documents'] })
       qc.invalidateQueries({ queryKey: ['stats'] })
     },
+    // someone else decided in the meantime (409) or the document is gone: show what is there now
+    onError: () => qc.invalidateQueries({ queryKey: ['document', id] }),
   })
   const retry = useMutation({
     mutationFn: () => api.retry(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['document', id] }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['document', id] })
+      qc.invalidateQueries({ queryKey: ['documents'] })
+      qc.invalidateQueries({ queryKey: ['stats'] })
+    },
   })
   const remove = useMutation({
     mutationFn: () => api.remove(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['documents'] })
+      qc.invalidateQueries({ queryKey: ['stats'] })
       navigate('/documents')
     },
   })
@@ -137,7 +136,7 @@ export function Review({ id }: { id: string }) {
   const approve = useCallback(
     (f: Field) =>
       patch.mutate(
-        { fieldId: f.id, body: { approve: true } },
+        { fieldId: f.id, body: { approve: true, version: f.version } },
         {
           onSuccess: () => {
             const nextField = ordered.find((o) => o.status === 'review' && o.id !== f.id)
@@ -152,13 +151,27 @@ export function Review({ id }: { id: string }) {
     setEditingId(null)
     setRecitingId((cur) => (cur === f.id ? null : f.id))
     setPicked(new Set(f.evidence))
+    setTab('values') // the instructions and the Save button are there
+    setPageIndex((cur) => f.page ?? cur)
   }, [])
+  const saveWords = useCallback(
+    (f: Field) => patch.mutate({ fieldId: f.id, body: { word_ids: [...picked], version: f.version } }),
+    [patch, picked],
+  )
+  const showPage = (n: number) => {
+    setPageIndex(n)
+    // a field with a box would pull the page back to itself; one without a box, or being fixed, stays selected
+    if (recitingId === null && active?.page != null) setActiveId(-1)
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement
-      if (t.closest('input, textarea, select, [role="dialog"], [role="alertdialog"], [role="menu"]') || e.metaKey || e.ctrlKey || e.altKey)
-        return
+      if (t.closest('input, textarea, select, [role="dialog"], [role="alertdialog"], [role="menu"]')) return
+      // AltGr (reported as Ctrl+Alt on Windows) is how many keyboards type [ and ]
+      if ((e.metaKey || e.ctrlKey || e.altKey) && !e.getModifierState('AltGraph')) return
+      // a held key must not run through the queue approving values nobody looked at
+      if ((e.key === 'a' || e.key === 'Enter') && (e.repeat || patch.isPending)) return
       if (e.key === '?') setHelp(true)
       else if (e.key === ']' && next) navigate(`/d/${next.id}`)
       else if (e.key === '[' && prev) navigate(`/d/${prev.id}`)
@@ -170,8 +183,7 @@ export function Review({ id }: { id: string }) {
         setTab('values')
         setEditingId(active.id)
       } else if (e.key === 'c') startRecite(active)
-      else if (e.key === 'Enter' && recitingId === active.id && picked.size)
-        patch.mutate({ fieldId: active.id, body: { word_ids: [...picked] } })
+      else if (e.key === 'Enter' && recitingId === active.id && picked.size) saveWords(active)
       else if (e.key === 'Escape') {
         setEditingId(null)
         setRecitingId(null)
@@ -180,7 +192,7 @@ export function Review({ id }: { id: string }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [step, active, patch, recitingId, picked, startRecite, approve, next, prev])
+  }, [step, active, patch, recitingId, picked, startRecite, saveWords, approve, next, prev])
 
   if (doc.isPending)
     return (
@@ -189,7 +201,7 @@ export function Review({ id }: { id: string }) {
         <Skeleton className="h-full" />
       </div>
     )
-  if (doc.isError)
+  if (doc.isLoadingError)
     return (
       <Page>
         <ErrorNote>
@@ -208,7 +220,7 @@ export function Review({ id }: { id: string }) {
   const blockers = new Map<Trigger, Field>()
   const blockerCount = new Map<Trigger, number>()
   for (const f of review)
-    for (const t of new Set(f.reasons.map(trigger))) {
+    for (const t of new Set(f.triggers)) {
       if (!blockers.has(t)) blockers.set(t, f)
       blockerCount.set(t, (blockerCount.get(t) ?? 0) + 1)
     }
@@ -396,10 +408,7 @@ export function Review({ id }: { id: string }) {
                     label="Previous page"
                     icon={ChevronLeft}
                     disabled={shownPage === 0}
-                    onClick={() => {
-                      setActiveId(-1) // no field active: the page shown is the reviewer's choice
-                      setPageIndex(shownPage - 1)
-                    }}
+                    onClick={() => showPage(shownPage - 1)}
                   />
                   <span className="tabular-nums">
                     Page {shownPage + 1} of {d.pages.length}
@@ -408,10 +417,7 @@ export function Review({ id }: { id: string }) {
                     label="Next page"
                     icon={ChevronRight}
                     disabled={shownPage === d.pages.length - 1}
-                    onClick={() => {
-                      setActiveId(-1)
-                      setPageIndex(shownPage + 1)
-                    }}
+                    onClick={() => showPage(shownPage + 1)}
                   />
                 </div>
               ) : (
@@ -485,6 +491,11 @@ export function Review({ id }: { id: string }) {
                 ))}
               </Tabs.List>
 
+              {doc.isRefetchError && (
+                <div className="px-3 pt-3">
+                  <ErrorNote>Could not refresh: {doc.error.message}. What you see may be out of date.</ErrorNote>
+                </div>
+              )}
               {patch.isError && (
                 <div className="px-3 pt-3">
                   <ErrorNote>Could not save: {patch.error.message}</ErrorNote>
@@ -503,8 +514,13 @@ export function Review({ id }: { id: string }) {
                   onApprove={() => active && approve(active)}
                   onEdit={() => active && setEditingId(active.id)}
                   onRecite={() => active && startRecite(active)}
-                  onSave={(value) => active && patch.mutate({ fieldId: active.id, body: { value } })}
-                  onCancel={() => setEditingId(null)}
+                  onSave={(value) => active && patch.mutate({ fieldId: active.id, body: { value, version: active.version } })}
+                  onCancel={() => {
+                    setEditingId(null)
+                    setRecitingId(null)
+                  }}
+                  onSaveWords={() => active && saveWords(active)}
+                  picking={{ count: picked.size, loading: words.isPending, error: words.isError ? words.error.message : null }}
                 />
               </Tabs.Panel>
               <Tabs.Panel value="items" className="min-h-0 flex-1 overflow-y-auto p-3 outline-none">
@@ -577,8 +593,8 @@ function Checks({ d }: { d: DocumentDetail }) {
         </h2>
         {d.rules.length ? (
           <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
-            {d.rules.map((r) => (
-              <li key={r.rule} className="flex items-start gap-3 px-3 py-2.5">
+            {d.rules.map((r, i) => (
+              <li key={i} className="flex items-start gap-3 px-3 py-2.5">
                 <Badge tone={OUTCOME[r.outcome].tone} className="w-16 justify-center">
                   {OUTCOME[r.outcome].label}
                 </Badge>

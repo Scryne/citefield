@@ -16,6 +16,8 @@ export interface Field {
   page: number | null // 0-based
   status: FieldStatus
   reasons: string[]
+  triggers: Trigger[] // which checks the reasons come from
+  version: number // sent back with a decision; the server refuses it when the field changed in the meantime
 }
 
 export interface DocumentSummary {
@@ -81,11 +83,12 @@ export interface SchemaInfo {
   name: string
   description: string
   bundled: boolean
+  error?: string // the file on disk is broken; fields and rules are empty
   fields: FieldSpec[]
   rules: Rule[]
 }
 
-export type Trigger = 'second_read' | 'confidence' | 'rule' | 'citation' | 'collision'
+export type Trigger = 'second_read' | 'confidence' | 'rule' | 'citation' | 'collision' | 'line_item'
 
 export interface Stats {
   documents: Record<DocumentSummary['status'], number>
@@ -102,6 +105,7 @@ export interface Settings {
   provider: string
   model: string | null
   base_url: string | null
+  provider_error: string | null // why the provider cannot be used at all, such as a missing model name
   api_key_env: string | null
   api_key_set: boolean
   data_dir: string
@@ -115,19 +119,33 @@ export interface Settings {
 
 export type ExportFormat = 'json' | 'csv' | 'xlsx'
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  status: number
+  constructor(message: string, status: number) {
+    super(message)
+    this.status = status
+  }
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(path, init)
+  let r: Response
+  try {
+    r = await fetch(path, init)
+  } catch {
+    throw new ApiError('the server cannot be reached', 0) // the browser's own text is "Failed to fetch"
+  }
   if (!r.ok) {
     let detail = r.statusText
     try {
       const body = await r.json()
       if (typeof body.detail === 'string') detail = body.detail
+      // request validation: a list of problems, each with its place
+      else if (Array.isArray(body.detail))
+        detail = body.detail.map((d: { loc?: unknown[]; msg?: string }) => `${d.loc?.slice(1).join('.')}: ${d.msg}`).join('; ')
     } catch {
       /* not JSON */
     }
-    throw new ApiError(detail)
+    throw new ApiError(detail || `error ${r.status}`, r.status)
   }
   return (r.status === 204 ? undefined : await r.json()) as T
 }
@@ -138,14 +156,15 @@ export const api = {
   words: (id: string, page: number) => request<Word[]>(`/api/documents/${id}/words?page=${page + 1}`),
   schemas: () => request<SchemaInfo[]>('/api/schemas'),
   schema: (name: string) => request<SchemaInfo>(`/api/schemas/${encodeURIComponent(name)}`),
-  saveSchema: (name: string, body: Omit<SchemaInfo, 'name' | 'bundled'>) =>
-    request<SchemaInfo>(`/api/schemas/${encodeURIComponent(name)}`, {
+  /** `create` refuses to replace a schema that already has this name. */
+  saveSchema: (name: string, body: Omit<SchemaInfo, 'name' | 'bundled' | 'error'>, create: boolean) =>
+    request<SchemaInfo>(`/api/schemas/${encodeURIComponent(name)}${create ? '?create=true' : ''}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }),
   removeSchema: (name: string) => request<void>(`/api/schemas/${encodeURIComponent(name)}`, { method: 'DELETE' }),
-  stats: (days = 14) => request<Stats>(`/api/stats?days=${days}`),
+  stats: (days = 14) => request<Stats>(`/api/stats?days=${days}&utc_offset=${-new Date().getTimezoneOffset()}`),
   settings: () => request<Settings>('/api/settings'),
   health: () => request<{ status: string; version: string; queued: number }>('/api/health'),
   retry: (id: string) => request<{ id: string }>(`/api/documents/${id}/retry`, { method: 'POST' }),
@@ -153,9 +172,9 @@ export const api = {
     const body = new FormData()
     body.append('file', file)
     body.append('schema', schema)
-    return request<{ id: string }>('/api/documents', { method: 'POST', body })
+    return request<{ id: string; duplicate_of: string | null }>('/api/documents', { method: 'POST', body })
   },
-  patchField: (id: string, fieldId: number, patch: { value?: string; word_ids?: number[]; approve?: boolean }) =>
+  patchField: (id: string, fieldId: number, patch: { value?: string; word_ids?: number[]; approve?: boolean; version: number }) =>
     request<Field>(`/api/documents/${id}/fields/${fieldId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },

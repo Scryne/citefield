@@ -95,16 +95,22 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 function InstanceStatus() {
-  const settings = useQuery({ queryKey: ['settings'], queryFn: api.settings, staleTime: 60_000 })
-  const s = settings.data
+  const settings = useQuery({
+    queryKey: ['settings'],
+    queryFn: api.settings,
+    staleTime: 60_000,
+    refetchInterval: (q) => (q.state.status === 'error' ? 5_000 : false), // notices when the server is back
+  })
+  const s = settings.isError ? undefined : settings.data
+  const status = s ? (s.worker ? 'Worker running' : 'Worker stopped') : settings.isError ? 'Server not reachable' : 'Connecting…'
   return (
     <div className="flex flex-col gap-1 rounded-md border border-sidebar-raised px-2.5 py-2 text-xs text-sidebar-muted">
       <p className="flex items-center gap-2">
         <span
           aria-hidden
-          className={cn('size-1.5 rounded-full', s ? (s.worker ? 'bg-approved' : 'bg-review') : 'bg-sidebar-muted')}
+          className={cn('size-1.5 rounded-full', s ? (s.worker ? 'bg-approved' : 'bg-review') : settings.isError ? 'bg-review' : 'bg-sidebar-muted')}
         />
-        <span className="text-sidebar-foreground">{s ? (s.worker ? 'Worker running' : 'Worker stopped') : 'Connecting…'}</span>
+        <span className="text-sidebar-foreground">{status}</span>
       </p>
       {s && (
         <p className="truncate font-mono" title={`${s.provider} · ${s.model ?? 'default model'}`}>

@@ -36,6 +36,7 @@ export const TRIGGER_LABEL: Record<Trigger, string> = {
   citation: 'Citation incomplete',
   confidence: 'Model unsure',
   collision: 'One value, two roles',
+  line_item: 'Line item unclear',
 }
 
 export const FIELD_STATUS_LABEL: Record<FieldStatus, string> = {

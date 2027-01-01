@@ -12,6 +12,9 @@ export interface RowActions {
   onRecite: () => void
   onSave: (value: string) => void
   onCancel: () => void
+  onSaveWords: () => void
+  /** While a box is being fixed: how many words are picked, and whether the page's words could be loaded. */
+  picking: { count: number; loading: boolean; error: string | null }
 }
 
 interface RowProps extends RowActions {
@@ -22,9 +25,46 @@ interface RowProps extends RowActions {
   onSelect: () => void
 }
 
+const SAVE =
+  'h-8 cursor-pointer rounded-md bg-primary px-3 text-[13px] font-medium text-on-primary hover:bg-primary-hover disabled:opacity-60'
+const CANCEL = 'h-8 cursor-pointer rounded-md border border-border-strong bg-surface px-3 text-[13px] hover:bg-surface-raised'
+
+/** Mounted when editing starts, so a cancelled draft never comes back. Saving an empty value says it is not there. */
+function EditForm({ field: f, busy, onSave, onCancel }: { field: Field } & Pick<RowActions, 'busy' | 'onSave' | 'onCancel'>) {
+  const [draft, setDraft] = useState(f.value)
+  return (
+    <form
+      className="flex flex-wrap gap-2"
+      // Enter submits through a synthetic click on Save; it must not reach the row and reset the selection
+      onClick={(e) => e.stopPropagation()}
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!busy) onSave(draft)
+      }}
+    >
+      <label className="sr-only" htmlFor={`v${f.id}`}>
+        Value for {f.name}
+      </label>
+      <input
+        id={`v${f.id}`}
+        autoFocus
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => e.key === 'Escape' && onCancel()}
+        className="h-8 min-w-0 flex-1 basis-40 rounded-md border border-border-strong bg-surface px-2 font-mono tabular-nums"
+      />
+      <button type="submit" disabled={busy} className={SAVE}>
+        Save
+      </button>
+      <button type="button" onClick={onCancel} className={CANCEL}>
+        Cancel
+      </button>
+    </form>
+  )
+}
+
 function FieldRow(p: RowProps) {
   const { field: f } = p
-  const [draft, setDraft] = useState(f.value)
   return (
     <li
       data-field-id={f.id}
@@ -61,44 +101,10 @@ function FieldRow(p: RowProps) {
       </div>
 
       {p.editing ? (
-        <form
-          className="flex flex-wrap gap-2"
-          // Enter submits through a synthetic click on Save; it must not reach the row and reset the selection
-          onClick={(e) => e.stopPropagation()}
-          onSubmit={(e) => {
-            e.preventDefault()
-            p.onSave(draft)
-          }}
-        >
-          <label className="sr-only" htmlFor={`v${f.id}`}>
-            Value for {f.name}
-          </label>
-          <input
-            id={`v${f.id}`}
-            autoFocus
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => e.key === 'Escape' && p.onCancel()}
-            className="h-8 min-w-0 flex-1 basis-40 rounded-md border border-border-strong bg-surface px-2 font-mono tabular-nums"
-          />
-          <button
-            type="submit"
-            disabled={p.busy}
-            className="h-8 cursor-pointer rounded-md bg-primary px-3 text-[13px] font-medium text-on-primary hover:bg-primary-hover"
-          >
-            Save
-          </button>
-          <button
-            type="button"
-            onClick={p.onCancel}
-            className="h-8 cursor-pointer rounded-md border border-border-strong bg-surface px-3 text-[13px] hover:bg-surface-raised"
-          >
-            Cancel
-          </button>
-        </form>
+        <EditForm field={f} busy={p.busy} onSave={p.onSave} onCancel={p.onCancel} />
       ) : (
         <p className="font-mono text-[15px] font-medium tabular-nums break-words">
-          {f.value}
+          {f.value || <span className="font-sans text-[13px] font-normal text-muted">Empty: not on the document</span>}
           {f.status === 'corrected' && f.extracted_value !== f.value && (
             <span className="ml-2 font-sans text-xs font-normal text-muted">
               read as <span className="line-through">{f.extracted_value}</span>
@@ -125,7 +131,25 @@ function FieldRow(p: RowProps) {
       )}
 
       {p.reciting && (
-        <p className="text-xs text-primary">Click the words on the page, then press Enter to save or Esc to cancel.</p>
+        <div className="flex flex-col gap-1.5" onClick={(e) => e.stopPropagation()}>
+          {p.picking.error ? (
+            <p role="alert" className="text-xs text-danger-fg">
+              The words of this page could not be loaded: {p.picking.error}
+            </p>
+          ) : p.picking.loading ? (
+            <p className="text-xs text-muted">Loading the words of this page…</p>
+          ) : (
+            <p className="text-xs text-primary">Click the words on the page, then press Enter to save or Esc to cancel.</p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={p.onSaveWords} disabled={p.busy || !p.picking.count} className={SAVE}>
+              Save box
+            </button>
+            <button type="button" onClick={p.onCancel} className={CANCEL}>
+              Cancel
+            </button>
+          </div>
+        </div>
       )}
 
       {p.active && !p.editing && (

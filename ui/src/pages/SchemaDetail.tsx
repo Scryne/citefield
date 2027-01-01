@@ -2,7 +2,7 @@ import { Tabs } from '@base-ui/react/tabs'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowDown, ArrowUp, Copy, Lock, Pencil, Plus, Save, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
-import { api, type CheckDigit, type FieldKind, type FieldSpec, type Rule, type SchemaInfo } from '../api'
+import { api, ApiError, type CheckDigit, type FieldKind, type FieldSpec, type Rule, type SchemaInfo } from '../api'
 import { Page } from '../components/AppShell'
 import { ConfirmDelete } from '../components/ConfirmDelete'
 import { Badge, Button, Card, CardHeader, ErrorNote, IconButton, PageHeader, Select, Skeleton } from '../components/ui'
@@ -32,12 +32,17 @@ function Breadcrumb({ name }: { name: string }) {
 export function SchemaDetail({ name, edit, from }: { name: string | null; edit: boolean; from: string | null }) {
   const source = name ?? from
   const schema = useQuery({ queryKey: ['schema', source], queryFn: () => api.schema(source!), enabled: !!source })
-  if (source && schema.isError)
+  if (source && schema.isLoadingError)
     return (
       <Page>
-        <PageHeader breadcrumb={<Breadcrumb name="" />} title="Schema not found" />
+        <PageHeader
+          breadcrumb={<Breadcrumb name="" />}
+          title={schema.error instanceof ApiError && schema.error.status === 404 ? 'Schema not found' : 'Schema not available'}
+        />
         <ErrorNote>
-          There is no schema called {source}.{' '}
+          {schema.error instanceof ApiError && schema.error.status === 404
+            ? `There is no schema called ${source}.`
+            : `Could not open ${source}: ${schema.error.message}.`}{' '}
           <a {...linkProps('/schemas')} className="underline">
             See all schemas
           </a>
@@ -70,6 +75,7 @@ function View({ s }: { s: SchemaInfo }) {
     mutationFn: () => api.removeSchema(s.name),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['schemas'] })
+      qc.removeQueries({ queryKey: ['schema', s.name] })
       navigate('/schemas')
     },
   })
@@ -178,7 +184,51 @@ function View({ s }: { s: SchemaInfo }) {
   )
 }
 
-type Draft = Omit<SchemaInfo, 'name' | 'bundled'>
+type Draft = Omit<SchemaInfo, 'name' | 'bundled' | 'error'>
+
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)
+
+/** The JSON view's text as a draft the form can show; throws with what is wrong, for a person. */
+function readDraft(text: string): Draft {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (e) {
+    throw new Error(`The JSON does not parse: ${(e as Error).message}`, { cause: e })
+  }
+  if (!isObject(parsed)) throw new Error('The schema must be a JSON object with a "fields" list.')
+  const { description = '', fields = [], rules = [] } = parsed
+  if (typeof description !== 'string') throw new Error('"description" must be text.')
+  if (!Array.isArray(fields) || !fields.every((f) => isObject(f) && typeof f.name === 'string'))
+    throw new Error('"fields" must be a list of objects, each with a "name".')
+  for (const f of fields)
+    for (const key of ['kind', 'group', 'check', 'description'])
+      if (f[key] != null && typeof f[key] !== 'string') throw new Error(`Field ${f.name}: "${key}" must be text.`)
+  if (!Array.isArray(rules) || !rules.every((r) => isObject(r) && ['sum', 'add', 'product'].includes(r.type as string)))
+    throw new Error('"rules" must be a list of objects with the type sum, add or product.')
+  for (const r of rules)
+    for (const key of ['terms', 'minus', 'factors'])
+      if (r[key] != null && !(Array.isArray(r[key]) && r[key].every((n: unknown) => typeof n === 'string')))
+        throw new Error(`Rules: "${key}" must be a list of field names.`)
+  return { description, fields: fields.map((f) => ({ kind: 'text', ...f })), rules } as Draft
+}
+
+const ruleNames = (r: Rule) =>
+  [r.equals, r.of, r.fallback, ...(r.terms ?? []), ...(r.minus ?? []), ...(r.factors ?? [])].filter((n): n is string => !!n)
+
+function renameInRule(r: Rule, from: string, to: string): Rule {
+  const one = (n?: string) => (n === from ? to : n)
+  const many = (ns?: string[]) => ns?.map((n) => (n === from ? to : n))
+  return { ...r, equals: one(r.equals)!, of: one(r.of), fallback: one(r.fallback), terms: many(r.terms), minus: many(r.minus), factors: many(r.factors) }
+}
+
+/** What keeps a rule from working, in words; the server checks the same. */
+function ruleProblem(r: Rule, i: number, names: string[]): string | null {
+  const complete = r.equals && (r.type === 'sum' ? r.of : r.type === 'add' ? r.terms?.length : r.factors?.length)
+  if (!complete) return `Rule ${i + 1} is not complete.`
+  const gone = ruleNames(r).filter((n) => !names.includes(n))
+  return gone.length ? `Rule ${i + 1} uses fields that are not in the list: ${[...new Set(gone)].join(', ')}.` : null
+}
 
 function Editor({ existing, initial, suggestedName }: { existing: string | null; initial: Draft; suggestedName: string }) {
   const qc = useQueryClient()
@@ -189,7 +239,7 @@ function Editor({ existing, initial, suggestedName }: { existing: string | null;
   const [jsonError, setJsonError] = useState<string | null>(null)
   const [tried, setTried] = useState(false)
   const save = useMutation({
-    mutationFn: (body: Draft) => api.saveSchema(name, body),
+    mutationFn: (body: Draft) => api.saveSchema(name, body, !existing),
     onSuccess: (s) => {
       qc.invalidateQueries({ queryKey: ['schemas'] })
       qc.setQueryData(['schema', s.name], s)
@@ -205,6 +255,8 @@ function Editor({ existing, initial, suggestedName }: { existing: string | null;
   const formProblems = [
     !names.length && 'Add at least one field with a name.',
     dupes.length > 0 && `Field names must be unique: ${[...new Set(dupes)].join(', ')}.`,
+    ...draft.fields.map((f, i) => !f.name && (f.description || f.group || f.check) && `Field ${i + 1} has no name.`),
+    ...draft.rules.map((r, i) => ruleProblem(r, i, names)),
     anchorless.length > 0 && `Each line-item group needs exactly one anchor field: ${anchorless.join(', ')}.`,
   ]
   // in the JSON view the form state is stale, so only the name is checked here; the server validates the rest
@@ -213,7 +265,13 @@ function Editor({ existing, initial, suggestedName }: { existing: string | null;
   ) as string[]
 
   const setField = (i: number, patch: Partial<FieldSpec>) =>
-    setDraft((d) => ({ ...d, fields: d.fields.map((f, j) => (j === i ? clean({ ...f, ...patch }) : f)) }))
+    setDraft((d) => {
+      const fields = d.fields.map((f, j) => (j === i ? clean({ ...f, ...patch }) : f))
+      // rules follow a renamed field, unless the name is empty or another field's: then the rule is reported instead
+      const [from, to] = [d.fields[i].name, fields[i].name]
+      const follows = from && to && from !== to && !d.fields.some((f, j) => j !== i && (f.name === from || f.name === to))
+      return { ...d, fields, rules: follows ? d.rules.map((r) => renameInRule(r, from, to)) : d.rules }
+    })
   const move = (i: number, by: number) =>
     setDraft((d) => {
       const fields = [...d.fields]
@@ -228,11 +286,10 @@ function Editor({ existing, initial, suggestedName }: { existing: string | null;
     if (v === 'json') setJson(JSON.stringify(body(), null, 2))
     else {
       try {
-        const parsed = JSON.parse(json)
-        setDraft({ description: parsed.description ?? '', fields: parsed.fields ?? [], rules: parsed.rules ?? [] })
+        setDraft(readDraft(json))
         setJsonError(null)
       } catch (e) {
-        setJsonError(`The JSON does not parse: ${(e as Error).message}`)
+        setJsonError((e as Error).message)
         return
       }
     }
@@ -259,9 +316,9 @@ function Editor({ existing, initial, suggestedName }: { existing: string | null;
                 if (problems.length) setTried(true)
                 else if (view === 'json') {
                   try {
-                    save.mutate(JSON.parse(json))
+                    save.mutate(readDraft(json))
                   } catch (e) {
-                    setJsonError(`The JSON does not parse: ${(e as Error).message}`)
+                    setJsonError((e as Error).message)
                   }
                 } else save.mutate(body())
               }}
@@ -452,14 +509,17 @@ function Editor({ existing, initial, suggestedName }: { existing: string | null;
                   <RuleEditor
                     key={i}
                     rule={r}
-                    names={names}
-                    groups={groups}
+                    fields={draft.fields}
                     onChange={(x) => setRule(i, x)}
                     onRemove={() => setDraft((d) => ({ ...d, rules: d.rules.filter((_, j) => j !== i) }))}
                   />
                 ))}
               </ul>
-              {!draft.rules.length && <p className="px-4 pt-4 text-muted">No rules yet.</p>}
+              {!draft.rules.length && (
+                <p className="px-4 pt-4 text-muted">
+                  No rules yet.{!draft.fields.some(isNumeric) && ' Rules work on fields of the kind Amount or Count.'}
+                </p>
+              )}
               <div className="flex flex-wrap gap-2 p-3">
                 {(
                   [
@@ -472,7 +532,7 @@ function Editor({ existing, initial, suggestedName }: { existing: string | null;
                     key={type}
                     size="sm"
                     icon={Plus}
-                    disabled={!names.length}
+                    disabled={!draft.fields.some(isNumeric)}
                     onClick={() =>
                       setDraft((d) => ({
                         ...d,
@@ -541,19 +601,26 @@ function MultiPick({ label, value, options, onChange }: { label: string; value: 
   )
 }
 
+const isNumeric = (f: FieldSpec) => !!f.name && (f.kind === 'amount' || f.kind === 'count')
+
 function RuleEditor({
   rule: r,
-  names,
-  groups,
+  fields,
   onChange,
   onRemove,
 }: {
   rule: Rule
-  names: string[]
-  groups: string[]
+  fields: FieldSpec[]
   onChange: (r: Rule) => void
   onRemove: () => void
 }) {
+  // what a rule can use, plus what it uses already, so a field that no longer fits can be seen and taken out
+  const offer = (fits: (f: FieldSpec) => boolean) => [
+    ...new Set([...fields.filter((f) => isNumeric(f) && fits(f)).map((f) => f.name), ...ruleNames(r)]),
+  ]
+  const names = offer(() => true)
+  const single = offer((f) => !f.group)
+  const grouped = offer((f) => !!f.group)
   const pick = (label: string, value: string | undefined, set: (v: string) => void, opts = names, optional = false) => (
     <Select label={label} value={value ?? ''} onChange={(e) => set(e.target.value)} className="min-w-44 flex-1">
       <option value="">{optional ? 'None' : 'Choose a field'}</option>
@@ -564,7 +631,6 @@ function RuleEditor({
       ))}
     </Select>
   )
-  const grouped = names.filter((n) => groups.length && groups.some((g) => n.startsWith(`${g}.`) || n === g))
   return (
     <li className="flex flex-col gap-3 px-4 py-4">
       <div className="flex items-center gap-2">
@@ -577,9 +643,9 @@ function RuleEditor({
       <div className="flex flex-wrap gap-3">
         {r.type === 'sum' && (
           <>
-            {pick('Line-item field', r.of, (v) => onChange({ ...r, of: v }), grouped.length ? grouped : names)}
-            {pick('Adds up to', r.equals, (v) => onChange({ ...r, equals: v }))}
-            {pick('Otherwise to', r.fallback, (v) => onChange({ ...r, fallback: v || undefined }), names, true)}
+            {pick('Line-item field', r.of, (v) => onChange({ ...r, of: v }), grouped)}
+            {pick('Adds up to', r.equals, (v) => onChange({ ...r, equals: v }), single)}
+            {pick('Otherwise to', r.fallback, (v) => onChange({ ...r, fallback: v || undefined }), single, true)}
           </>
         )}
         {r.type === 'add' && (
@@ -591,8 +657,8 @@ function RuleEditor({
         )}
         {r.type === 'product' && (
           <>
-            <MultiPick label="Factors (per item)" value={r.factors ?? []} options={names} onChange={(v) => onChange({ ...r, factors: v })} />
-            {pick('Equals', r.equals, (v) => onChange({ ...r, equals: v }))}
+            <MultiPick label="Factors (per item)" value={r.factors ?? []} options={grouped} onChange={(v) => onChange({ ...r, factors: v })} />
+            {pick('Equals', r.equals, (v) => onChange({ ...r, equals: v }), grouped)}
           </>
         )}
       </div>

@@ -15,6 +15,7 @@ import json
 import re
 import sys
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -191,9 +192,12 @@ class DemoProvider:
     def __init__(self, docs: list[DemoDoc]):
         self.docs = docs
         self.current: DemoDoc | None = None
+        self.recognised = threading.Event()  # the reads run side by side; only the first sees the words
 
     def read(self, prompt, images, json_schema=None):
         if "OCR words" not in prompt:
+            self.recognised.wait(30)
+            self.recognised.clear()
             doc = self.current
             fields = [
                 {"field": name, "value": second or value, "item": item}
@@ -202,7 +206,10 @@ class DemoProvider:
             return ReadResult(json.dumps({"fields": fields}), self.model)
         words = [(int(m.group(1)), m.group(2)) for m in re.finditer(r"\[(\d+)\](\S+)", prompt)]
         tokens = [w for _, w in words]
-        self.current = next(d for d in self.docs if d.marker in tokens)
+        self.current = next((d for d in self.docs if d.marker in tokens), None)
+        self.recognised.set()
+        if self.current is None:
+            raise ValueError("the demo only reads its own three documents")
         used: set[int] = set()
 
         def cite(sequence: list[str]) -> list[int]:
@@ -220,7 +227,8 @@ class DemoProvider:
 
 
 def main() -> None:
-    data = Path(tempfile.mkdtemp(prefix="citefield-demo-"))
+    tmp = tempfile.TemporaryDirectory(prefix="citefield-demo-", ignore_cleanup_errors=True)
+    data = Path(tmp.name)
     docs = [receipt(), invoice_two(), invoice_one()]
     provider = DemoProvider(docs)
     app = create_app(data, lambda: provider, worker=True)
@@ -231,6 +239,8 @@ def main() -> None:
         service.process(doc_id)
         print(f"DEMO_DOC {doc.filename} {doc_id}", flush=True)
     uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
+    service.store.engine.dispose()
+    tmp.cleanup()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Field, PageInfo, Word } from '../api'
 import { cn } from '../lib'
+import { ErrorNote } from './ui'
 
 // ink tokens: the page is white in both themes (DESIGN.md)
 const STATUS_STROKE: Record<Field['status'], string> = {
@@ -24,6 +25,7 @@ interface Props {
 export function PageViewer({ src, page, fields, activeId, onSelect, zoom, recite }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const active = fields.find((f) => f.id === activeId && f.box)
+  const [failed, setFailed] = useState<string | null>(null) // the address that did not load
 
   // keep the active box in view when the selection changes (DOM sync, not render logic)
   useEffect(() => {
@@ -47,12 +49,20 @@ export function PageViewer({ src, page, fields, activeId, onSelect, zoom, recite
           alt={`Page ${page.index + 1}`}
           className="absolute inset-0 size-full rounded-sm bg-paper object-contain shadow-sm ring-1 ring-black/5"
           draggable={false}
+          onError={() => setFailed(src)}
+          onLoad={() => setFailed(null)}
         />
+        {failed === src && (
+          <div className="absolute inset-x-4 top-4">
+            <ErrorNote>The image of this page could not be loaded. Reload to try again.</ErrorNote>
+          </div>
+        )}
         <svg
           viewBox={`0 0 ${page.width} ${page.height}`}
           preserveAspectRatio="none"
           className="absolute inset-0 size-full"
-          role="presentation"
+          role={recite ? 'group' : 'presentation'}
+          aria-label={recite ? 'Words on the page' : undefined}
         >
           {recite?.words.map((w) => {
             const on = recite.selected.has(w.id)
@@ -65,6 +75,15 @@ export function PageViewer({ src, page, fields, activeId, onSelect, zoom, recite
                 height={w.box[3] - w.box[1] + 4}
                 rx={3}
                 onClick={() => recite.toggle(w.id)}
+                role="checkbox"
+                aria-checked={on}
+                aria-label={w.text}
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key !== ' ') return
+                  e.preventDefault()
+                  recite.toggle(w.id)
+                }}
                 className={cn('cursor-pointer', on ? 'opacity-100' : 'opacity-60 hover:opacity-100')}
                 fill={on ? 'rgb(37 99 235 / 0.16)' : 'transparent'}
                 stroke="var(--color-ink-primary)"
