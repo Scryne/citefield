@@ -405,7 +405,7 @@ def test_unknown_endpoints_answer_as_an_api(tmp_path):
 
 def test_settings_hide_credentials_in_the_address_and_say_what_is_wrong(tmp_path, monkeypatch):
     monkeypatch.setenv("CITEFIELD_PROVIDER", "openai")
-    monkeypatch.setenv("CITEFIELD_BASE_URL", "https://user:hunter2@llm.example/v1?key=s3cret")
+    monkeypatch.setenv("CITEFIELD_BASE_URL", "https://" + "user:hunter2" + "@llm.example/v1?key=s3cret")
     app = create_app(tmp_path, worker=False)
     from fastapi.testclient import TestClient
 

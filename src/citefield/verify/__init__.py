@@ -164,8 +164,9 @@ def check_rules(fields: list[Extracted], schema: Schema, decisions: list[Decisio
     def fail(text: str, lhs: Decimal, rhs: Decimal, involved: list[int]) -> None:
         detail = f"{_show(lhs)} ≠ {_show(rhs)}"
         out.append(RuleResult(text, "fails", detail))
-        for i in involved if decisions else ():
-            decisions[i].flag(f"{text} does not hold ({detail})")  # type: ignore[index]
+        if decisions is not None:
+            for i in involved:
+                decisions[i].flag(f"{text} does not hold ({detail})")
 
     def skip(text: str, *names: str | None) -> None:
         out.append(RuleResult(text, "skipped", "not read: " + ", ".join(n for n in names if n and not values.get(n))))
