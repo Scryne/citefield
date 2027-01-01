@@ -12,7 +12,7 @@ import base64
 import time
 from typing import Any
 
-from citefield.providers import ReadResult
+from citefield.providers import CutShort, ReadResult
 
 
 class OllamaProvider:
@@ -54,6 +54,8 @@ class OllamaProvider:
             if not _too_small(data, ctx) or ctx >= self.max_ctx:
                 break
             ctx = min(ctx * 2, self.max_ctx)
+        if _too_small(data, ctx):  # still, at the largest window allowed
+            raise CutShort
         msg = data.get("message") or {}
         # S3: with JSON output a thinking model can put the answer in the thinking channel; take it from there
         text = msg.get("content") or msg.get("thinking") or ""

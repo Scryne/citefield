@@ -1,12 +1,14 @@
 import base64
+import io
 import json
 import subprocess
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 from citefield import providers
-from citefield.providers.anthropic import AnthropicProvider
+from citefield.providers.anthropic import AnthropicProvider, _fit, cost_usd
 from citefield.providers.openai_compat import OpenAICompatibleProvider
 
 
@@ -186,3 +188,47 @@ def test_unknown_provider_and_defaults():
         providers.get("nope")
     d = providers.defaults()
     assert d["anthropic"]["model"] and d["ollama"]["model"] and d["claude-code"]["model"]
+
+
+def test_an_answer_cut_at_the_output_limit_is_an_error_not_a_short_list():
+    cut = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text='{"fields": [{"field": "a", "value": "1"}]}')],
+        usage=SimpleNamespace(input_tokens=1, output_tokens=1),
+        stop_reason="max_tokens",
+    )
+    with pytest.raises(providers.CutShort, match="8,192"):
+        AnthropicProvider("m", client=SimpleNamespace(messages=Recorder(cut))).read("p", [])
+    p, rec = _openai(SimpleNamespace(content="{}"))
+    rec.response.choices[0].finish_reason = "length"
+    with pytest.raises(providers.CutShort):
+        p.read("p", [])
+    full = {"message": {"content": "{}"}, "done_reason": "length", "prompt_eval_count": 1, "eval_count": 1}
+    with pytest.raises(providers.CutShort):
+        providers.get("ollama", client=OllamaClient(body=full)).read("p", [])
+
+
+def test_large_pages_are_made_to_fit_the_api():
+    noise = Image.effect_noise((3200, 2400), 90).convert("RGB")
+    buf = io.BytesIO()
+    noise.save(buf, "PNG")
+    media, data = _fit(buf.getvalue())
+    assert media == "image/jpeg" and len(data) <= 5 * 1024 * 1024 * 3 // 4
+    assert Image.open(io.BytesIO(data)).size == (2576, 1932)
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 600), "white").save(buf, "PNG")
+    assert _fit(buf.getvalue()) == ("image/png", buf.getvalue())  # untouched
+
+
+def test_long_prompts_cost_what_the_price_list_says():
+    assert cost_usd("claude-haiku-5-5", 100_000, 0) == pytest.approx(0.01)
+    assert cost_usd("claude-haiku-5-5", 200_000, 100_000) == pytest.approx(0.10 + 0.25)
+    assert cost_usd("claude-sonnet-5-5", 200_000, 0) == pytest.approx(0.40) and cost_usd("other", 1, 1) is None
+
+
+def test_settings_that_do_not_fit_a_provider_are_named():
+    with pytest.raises(ValueError, match="no default model"):
+        providers.get("openai")
+    with pytest.raises(ValueError, match="no base URL"):
+        providers.get("claude-code", base_url="http://x")
+    p = providers.get("anthropic", base_url="http://proxy.example", client=object())
+    assert p.name == "anthropic"

@@ -22,6 +22,7 @@ from citefield.eval.metrics import Pred, Summary, match, summarize
 from citefield.extract import Extracted, extract, primary_prompt, secondary_prompt
 from citefield.ingest.cache import read_cached
 from citefield.providers import Provider, ReadResult
+from citefield.providers.anthropic import PRICES
 from citefield.schema import load
 from citefield.verify import trigger, verify
 
@@ -46,10 +47,6 @@ class CachedProvider:
         return r
 
 
-# $ per million tokens (input, output), platform.claude.com, 2026-10-24
-API_PRICES = {"claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
-
-
 def image_tokens(width: int, height: int, long_side: int = 2576, cap: int = 4784) -> int:
     """Claude vision token formula: ceil(w/28) * ceil(h/28) after downscaling to the long-side limit."""
     scale = min(1.0, long_side / max(width, height))
@@ -60,7 +57,7 @@ def image_tokens(width: int, height: int, long_side: int = 2576, cap: int = 4784
 def api_estimate(images: list[tuple[int, int]], prompt_chars: int, output_tokens: int) -> dict[str, float]:
     """What the same reads would cost on the API. claude-code reports its own figure, which includes the CLI context."""
     tin = sum(image_tokens(w, h) for w, h in images) + prompt_chars // 4
-    return {m: (tin * p[0] + output_tokens * p[1]) / 1e6 for m, p in API_PRICES.items()}
+    return {m: (tin * p[0] + output_tokens * p[1]) / 1e6 for m, p in PRICES.items()}
 
 
 def _preds(fields: list[Extracted]) -> list[Pred]:
@@ -160,7 +157,7 @@ def main(argv: list[str] | None = None) -> dict[str, Any]:
             "output_tokens": round(sum(rd.output_tokens for rd in reads) / len(items)),
             "cost_usd_reported": round(sum(costs) / len(items), 4) if costs else None,
             "seconds_per_read": round(sum(rd.seconds for rd in reads) / max(len(reads), 1), 1),
-            "api_estimate_usd": {m: round(sum(r["api"][m] for r in results) / len(items), 5) for m in API_PRICES},
+            "api_estimate_usd": {m: round(sum(r["api"][m] for r in results) / len(items), 5) for m in PRICES},
         },
     }
     span = f"{a.start}-{a.start + a.n - 1}" if a.start else str(a.n)

@@ -27,6 +27,7 @@ class DocumentRow(Base):
     schema_name: Mapped[str] = mapped_column(String(100))
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)  # queued|processing|ready|failed
     error: Mapped[str | None] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # reads started since the last retry
     provider: Mapped[str | None] = mapped_column(String(50))
     model: Mapped[str | None] = mapped_column(String(100))
     pages: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)  # index, width, height, source
@@ -60,5 +61,6 @@ class FieldRow(Base):
     reasons: Mapped[list[str]] = mapped_column(JSON, default=list)
     extracted_value: Mapped[str] = mapped_column(Text)  # as read, kept when a reviewer corrects the value
     reviewed_at: Mapped[datetime | None]
+    version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # grows with every review decision
 
     document: Mapped[DocumentRow] = relationship(back_populates="fields")

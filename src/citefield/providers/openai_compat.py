@@ -12,7 +12,7 @@ import os
 import time
 from typing import Any
 
-from citefield.providers import ReadResult
+from citefield.providers import CutShort, ReadResult
 
 
 class OpenAICompatibleProvider:
@@ -40,6 +40,10 @@ class OpenAICompatibleProvider:
             temperature=0,
         )
         seconds = time.perf_counter() - t0
+        if not r.choices:
+            raise RuntimeError("The model server sent an answer without any choices.")
+        if getattr(r.choices[0], "finish_reason", None) == "length":
+            raise CutShort
         m = r.choices[0].message
         # S3: Ollama with JSON output and thinking models put the answer in the reasoning channel; take it from there
         text = (

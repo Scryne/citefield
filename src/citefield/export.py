@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 from typing import Any
 
 from citefield.store.models import DocumentRow
@@ -63,12 +64,14 @@ def to_json(doc: DocumentRow) -> bytes:
     return json.dumps(_json(doc), ensure_ascii=False, indent=2).encode("utf-8")
 
 
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n", "＝", "＋", "－", "＠")
+_SIGNED_NUMBER = re.compile(r"[+-]\s*[$€£¥₺₹₩₽₫]?\s*\d[\d.,' ]*\s*[%$€£¥₺₹₩₽₫]?")
+
+
 def _safe(v: Any) -> Any:
     """Spreadsheet formula injection: a value read from a document must not start a formula when opened. Signed
-    numbers ("-3.00") are left alone; they are data, not formulas."""
-    if not isinstance(v, str) or v[:1] not in ("=", "+", "-", "@", "\t", "\r"):
-        return v
-    if v[:1] in "+-" and v[1:].replace(",", "").replace(".", "").replace(" ", "").isdigit():
+    numbers ("-3.00", "-$3.00") are left alone; they are data, not formulas."""
+    if not isinstance(v, str) or not v.startswith(_FORMULA_START) or _SIGNED_NUMBER.fullmatch(v):
         return v
     return "'" + v
 
@@ -82,30 +85,52 @@ def to_csv(doc: DocumentRow) -> bytes:
     return ("﻿" + buf.getvalue()).encode("utf-8")  # BOM: Excel opens UTF-8 correctly
 
 
-def to_xlsx(doc: DocumentRow) -> bytes:
-    """Sheet "fields": one row per value. Sheet "items": line items pivoted, one row per item number."""
+def _write_row(sheet: Any, row: int, values: list[Any]) -> None:
+    for col, v in enumerate(values):
+        if isinstance(v, str):
+            sheet.write_string(row, col, v)  # never parsed as a formula, a link or a number
+        elif v is not None:
+            sheet.write_number(row, col, v)
+
+
+def _item_rows(doc: DocumentRow) -> list[tuple[int, dict[str, str]]]:
+    """Line items pivoted, one row per item number; a second value for the same field starts another row with the
+    same number instead of replacing the first."""
+    items: dict[int, list[dict[str, str]]] = {}
+    for f in doc.fields:
+        if f.item is None:
+            continue
+        rows = items.setdefault(f.item, [])
+        row = next((r for r in rows if f.name not in r), None)
+        if row is None:
+            rows.append(row := {})
+        row[f.name] = f.value
+    return [(n, row) for n in sorted(items) for row in items[n]]
+
+
+def _workbook(docs: list[DocumentRow], columns: tuple[str, ...], rows: list[dict[str, Any]], lead: bool) -> bytes:
+    """Sheet "fields": one row per value. Sheet "items": line items. With `lead`, rows start with their document."""
     import xlsxwriter
 
     buf = io.BytesIO()
-    book = xlsxwriter.Workbook(buf, {"in_memory": True, "strings_to_formulas": False, "strings_to_urls": False})
+    book = xlsxwriter.Workbook(buf, {"in_memory": True})
     sheet = book.add_worksheet("fields")
-    sheet.write_row(0, 0, COLUMNS)
-    for i, r in enumerate(_rows(doc), 1):
-        sheet.write_row(i, 0, [r[c] for c in COLUMNS])
-    items: dict[int, dict[str, str]] = {}
-    names: list[str] = []
-    for f in doc.fields:
-        if f.item is not None:
-            items.setdefault(f.item, {})[f.name] = f.value
-            if f.name not in names:
-                names.append(f.name)
+    _write_row(sheet, 0, list(columns))
+    for i, r in enumerate(rows, 1):
+        _write_row(sheet, i, [r[c] for c in columns])
+    items = [([d.id, d.filename] if lead else [], n, vals) for d in docs for n, vals in _item_rows(d)]
     if items:
-        sheet2 = book.add_worksheet("items")
-        sheet2.write_row(0, 0, ["item", *names])
-        for row, (n, vals) in enumerate(sorted(items.items()), 1):
-            sheet2.write_row(row, 0, [n, *[vals.get(c, "") for c in names]])
+        names = list(dict.fromkeys(f.name for d in docs for f in d.fields if f.item is not None))
+        sheet = book.add_worksheet("items")
+        _write_row(sheet, 0, [*(MANY_COLUMNS[:2] if lead else ()), "item", *names])
+        for i, (first, n, vals) in enumerate(items, 1):
+            _write_row(sheet, i, [*first, n, *[vals.get(c, "") for c in names]])
     book.close()
     return buf.getvalue()
+
+
+def to_xlsx(doc: DocumentRow) -> bytes:
+    return _workbook([doc], COLUMNS, _rows(doc), lead=False)
 
 
 # Several documents in one file: the same rows, each led by the document it came from.
@@ -130,16 +155,7 @@ def many_csv(docs: list[DocumentRow]) -> bytes:
 
 
 def many_xlsx(docs: list[DocumentRow]) -> bytes:
-    import xlsxwriter
-
-    buf = io.BytesIO()
-    book = xlsxwriter.Workbook(buf, {"in_memory": True, "strings_to_formulas": False, "strings_to_urls": False})
-    sheet = book.add_worksheet("fields")
-    sheet.write_row(0, 0, MANY_COLUMNS)
-    for i, r in enumerate(_many_rows(docs), 1):
-        sheet.write_row(i, 0, [r[c] for c in MANY_COLUMNS])
-    book.close()
-    return buf.getvalue()
+    return _workbook(docs, MANY_COLUMNS, _many_rows(docs), lead=True)
 
 
 FORMATS = {
